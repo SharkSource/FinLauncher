@@ -1,7 +1,11 @@
 use super::{logotipo, miniatura};
+use crate::acoes::{self, Acao};
+use crate::arquivos::{self, Achado};
 use crate::catalogo::{self, Item};
 use crate::dados::{self, Usuario};
-use crate::{abrir, arquivos, busca, comando};
+use crate::{abrir, busca, comando, conta, imagens, transferencia, web};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,9 +30,9 @@ const LARGURA: f64 = 640.0;
 const ALTURA_CAMPO: f64 = 64.0;
 const ALTURA_RESULTADO: f64 = 52.0;
 const RODAPE: f64 = 8.0;
-const LIMITE: usize = 7;
-/// Linhas quando há arquivos entre os resultados, e quantas ficam garantidas para eles.
-const LIMITE_COM_ARQUIVOS: usize = 8;
+const LIMITE: usize = 8;
+const LIMITE_DE_ITENS: usize = 7;
+/// Linhas garantidas aos arquivos, quando há.
 const VAGAS_DE_ARQUIVOS: usize = 4;
 const VALIDADE_DO_CATALOGO: Duration = Duration::from_secs(10 * 60);
 
@@ -44,19 +48,32 @@ enum Mensagem {
     Texto(String),
     Mover(isize),
     Confirmar {
-        administrador: bool,
+        alternativa: bool,
     },
     Escolher(usize),
     Fechar,
     Varrido(Vec<Item>),
     /// As listas de arquivos e, se ainda há discos sendo listados, por onde esperar o próximo.
     Listados(Arc<Vec<String>>, Option<Arc<Mutex<arquivos::Andamento>>>),
+    Icones(Vec<(String, Option<PathBuf>)>),
 }
 
+#[derive(Clone, PartialEq)]
+enum Resultado {
+    Comando(String),
+    Web(String),
+    Conta(f64),
+    /// Posição em `itens`.
+    Item(usize),
+    Acao(Acao),
+    Arquivo(Achado),
+}
+
+/// O que identifica um resultado quando a lista é refeita.
 #[derive(PartialEq)]
 enum Escolhido {
     Item(String),
-    Arquivo(arquivos::Achado),
+    Outro(Resultado),
 }
 
 struct BuscaRapida {
@@ -64,15 +81,15 @@ struct BuscaRapida {
     chaves: Vec<String>,
     usuario: Usuario,
     texto: String,
-    /// O texto começa com `/`: em vez de buscar, executa.
-    comando: Option<String>,
-    achados: Vec<usize>,
-    /// Vêm depois de `achados` na lista, e a seleção percorre os dois.
-    arquivos: Vec<arquivos::Achado>,
+    resultados: Vec<Resultado>,
+    selecionado: usize,
+    /// O próximo Enter executa esta ação.
+    confirmando: Option<Acao>,
     /// `None` até a primeira busca que precise delas.
     listas: Option<Arc<Vec<String>>>,
     listando: bool,
-    selecionado: usize,
+    /// Miniaturas dos tipos de arquivo já vistos; `None` enquanto não chegam.
+    icones: HashMap<String, Option<PathBuf>>,
     erro: Option<String>,
     varredura: Option<ComponentTask>,
     campo: ElementRef<TextBox>,
@@ -101,12 +118,12 @@ impl Component for BuscaRapida {
             chaves: Vec::new(),
             usuario,
             texto: String::new(),
-            comando: None,
-            achados: Vec::new(),
-            arquivos: Vec::new(),
+            resultados: Vec::new(),
+            selecionado: 0,
+            confirmando: None,
             listas: None,
             listando: false,
-            selecionado: 0,
+            icones: HashMap::new(),
             erro: None,
             varredura,
             campo: ElementRef::new(),
@@ -123,17 +140,19 @@ impl Component for BuscaRapida {
                     self.texto = texto;
                     self.procurar(0);
                     self.pedir_listas(context);
+                    self.pedir_icones(context);
                 }
             }
             Mensagem::Mover(passo) => {
-                let total = (self.achados.len() + self.arquivos.len()) as isize;
+                self.confirmando = None;
+                let total = self.resultados.len() as isize;
                 if total > 0 {
                     self.selecionado =
                         (self.selecionado as isize + passo).rem_euclid(total) as usize;
                 }
             }
-            Mensagem::Confirmar { administrador } => {
-                self.abrir(self.selecionado, administrador, context);
+            Mensagem::Confirmar { alternativa } => {
+                self.abrir(self.selecionado, alternativa, context);
             }
             Mensagem::Escolher(indice) => self.abrir(indice, false, context),
             Mensagem::Fechar => {
@@ -143,12 +162,14 @@ impl Component for BuscaRapida {
                 self.varredura = None;
                 if itens != self.itens {
                     self.manter_escolha(|busca, minimo| busca.receber(itens, minimo));
+                    self.pedir_icones(context);
                 }
             }
             Mensagem::Listados(listas, andamento) => {
                 self.listas = Some(listas);
                 self.listando = andamento.is_some();
                 self.manter_escolha(Self::procurar);
+                self.pedir_icones(context);
                 if let Some(andamento) = andamento {
                     context.spawn_background(move |_| {
                         let ha_mais = andamento.lock().is_ok_and(|mut a| a.esperar());
@@ -159,6 +180,7 @@ impl Component for BuscaRapida {
                     });
                 }
             }
+            Mensagem::Icones(icones) => self.icones.extend(icones),
         }
     }
 
@@ -166,11 +188,7 @@ impl Component for BuscaRapida {
         let recado = self.recado();
         let linhas = match recado {
             Some(_) => 1,
-            None => {
-                self.achados.len()
-                    + self.arquivos.len()
-                    + usize::from(self.comando_pronto().is_some())
-            }
+            None => self.resultados.len(),
         };
         let mut altura = ALTURA_CAMPO;
         if linhas > 0 {
@@ -202,33 +220,12 @@ impl Component for BuscaRapida {
                     .margin(Thickness::xy(20.0, 12.0))
                     .into(),
             ],
-            None => match self.comando_pronto() {
-                Some(comando) => vec![self.linha(
-                    0,
-                    FontIcon::new().glyph("\u{e756}").font_size(20.0).into(),
-                    comando,
-                    "Comando",
-                    context,
-                )],
-                None => self
-                    .achados
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &indice)| self.resultado(i, &self.itens[indice], context))
-                    .chain(self.arquivos.iter().enumerate().map(|(i, arquivo)| {
-                        self.linha(
-                            self.achados.len() + i,
-                            FontIcon::new()
-                                .glyph(simbolo(arquivo))
-                                .font_size(20.0)
-                                .into(),
-                            &arquivo.nome,
-                            &resumir(&arquivo.pasta),
-                            context,
-                        )
-                    }))
-                    .collect(),
-            },
+            None => self
+                .resultados
+                .iter()
+                .enumerate()
+                .map(|(i, resultado)| self.linha(i, resultado, context))
+                .collect(),
         };
         let sender = context.sender();
         Border::new()
@@ -239,7 +236,7 @@ impl Component for BuscaRapida {
                     VirtualKey::ESCAPE => Mensagem::Fechar,
                     VirtualKey::ENTER if tecla.status.was_down => return true,
                     VirtualKey::ENTER => Mensagem::Confirmar {
-                        administrador: tecla.modifiers.contains(InputModifiers::CONTROL),
+                        alternativa: tecla.modifiers.contains(InputModifiers::CONTROL),
                     },
                     _ => return false,
                 };
@@ -266,7 +263,9 @@ impl Component for BuscaRapida {
                                 .height(40.0)
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .padding(Thickness::xy(12.0, 9.0))
-                                .placeholder_text("Buscar, ou / para executar um comando")
+                                .placeholder_text(
+                                    "Buscar ou calcular, / para comandos, ? para o Google",
+                                )
                                 .automation_name("Busca rápida")
                                 .text(&self.texto)
                                 .on_text_changed(
@@ -296,32 +295,35 @@ impl BuscaRapida {
     /// por engano.
     fn manter_escolha(&mut self, refazer: impl FnOnce(&mut Self, usize)) {
         let escolhido = self.escolhido(self.selecionado);
+        let confirmando = self.confirmando;
         // Um item selecionado não pode perder o lugar para os arquivos que chegam.
         let minimo = match escolhido {
-            Some(Escolhido::Item(_)) => self.selecionado + 1,
+            Some(Escolhido::Item(_)) => self.resultados[..=self.selecionado]
+                .iter()
+                .filter(|resultado| matches!(resultado, Resultado::Item(_)))
+                .count(),
             _ => 0,
         };
         refazer(self, minimo);
-        self.selecionado = (0..self.achados.len() + self.arquivos.len())
-            .find(|&posicao| self.escolhido(posicao) == escolhido)
-            .unwrap_or(0);
+        let posicao =
+            (0..self.resultados.len()).find(|&posicao| self.escolhido(posicao) == escolhido);
+        self.selecionado = posicao.unwrap_or(0);
+        self.confirmando = posicao.and(confirmando);
     }
 
     fn escolhido(&self, posicao: usize) -> Option<Escolhido> {
-        match self.achados.get(posicao) {
-            Some(&indice) => Some(Escolhido::Item(self.itens[indice].id.clone())),
-            None => self
-                .arquivos
-                .get(posicao - self.achados.len())
-                .cloned()
-                .map(Escolhido::Arquivo),
-        }
+        Some(match self.resultados.get(posicao)? {
+            // As posições mudam quando o catálogo é refeito.
+            Resultado::Item(indice) => Escolhido::Item(self.itens[*indice].id.clone()),
+            outro => Escolhido::Outro(outro.clone()),
+        })
     }
 
     /// Só na primeira busca com texto: quem abre um favorito não faz o disco trabalhar.
     fn pedir_listas(&mut self, context: &ComponentContext<Self>) {
         let curto = self.texto.trim().chars().count() < arquivos::MINIMO_DE_LETRAS;
-        if self.listas.is_some() || self.listando || self.comando.is_some() || curto {
+        let pedido = self.listas.is_some() || self.listando;
+        if pedido || curto || comando_ou_web(&self.texto).is_some() {
             return;
         }
         self.listando = true;
@@ -332,38 +334,67 @@ impl BuscaRapida {
         });
     }
 
-    /// O comando digitado, quando já há o que executar.
-    fn comando_pronto(&self) -> Option<&str> {
-        self.comando
-            .as_deref()
-            .filter(|comando| !comando.is_empty())
+    /// Só dos arquivos na tela, e fora da thread da interface: o Shell pode demorar.
+    fn pedir_icones(&mut self, context: &ComponentContext<Self>) {
+        let mut pedidos = Vec::new();
+        for resultado in &self.resultados {
+            if let Resultado::Arquivo(arquivo) = resultado {
+                let (chave, exemplo) = icone(arquivo);
+                if !self.icones.contains_key(&chave) {
+                    self.icones.insert(chave.clone(), None);
+                    pedidos.push((chave, exemplo));
+                }
+            }
+        }
+        if !pedidos.is_empty() {
+            context.spawn_background(|_| Mensagem::Icones(imagens::icones_de_arquivos(pedidos)));
+        }
     }
 
     /// `minimo` é quantos itens ficam na lista mesmo que os arquivos precisem do espaço.
     fn procurar(&mut self, minimo: usize) {
         self.selecionado = 0;
+        self.confirmando = None;
         self.erro = None;
-        self.comando = comando::extrair(&self.texto).map(str::to_owned);
-        self.arquivos.clear();
-        if self.comando.is_some() {
-            self.achados.clear();
-            return;
-        }
-        let candidatos = self
-            .itens
-            .iter()
-            .zip(&self.chaves)
-            .enumerate()
-            .map(|(i, (item, chave))| (i, item, chave.as_str()));
-        self.achados = busca::buscar(&self.texto, candidatos, &self.usuario, LIMITE);
-        if let Some(listas) = &self.listas {
-            self.arquivos = arquivos::buscar(&self.texto, listas, LIMITE_COM_ARQUIVOS);
-            let garantidas = self.arquivos.len().min(VAGAS_DE_ARQUIVOS);
-            self.achados
-                .truncate((LIMITE_COM_ARQUIVOS - garantidas).max(minimo));
-            self.arquivos
-                .truncate(LIMITE_COM_ARQUIVOS - self.achados.len());
-        }
+        self.resultados = match comando_ou_web(&self.texto) {
+            Some(resultado) => resultado.into_iter().collect(),
+            None => self.combinar(minimo),
+        };
+    }
+
+    fn combinar(&self, minimo: usize) -> Vec<Resultado> {
+        let mut resultados: Vec<_> = conta::calcular(&self.texto)
+            .map(Resultado::Conta)
+            .into_iter()
+            .collect();
+        let acoes: Vec<_> = acoes::buscar(&busca::normalizar(self.texto.trim())).collect();
+        let mut arquivos = match &self.listas {
+            Some(listas) => {
+                arquivos::buscar(&self.texto, listas, &self.usuario.usos_de_arquivos, LIMITE)
+            }
+            None => Vec::new(),
+        };
+        // Um filtro de tipo só faz sentido para arquivos.
+        let mut itens = if arquivos::tem_filtro(&self.texto) {
+            Vec::new()
+        } else {
+            let candidatos = self
+                .itens
+                .iter()
+                .zip(&self.chaves)
+                .enumerate()
+                .map(|(i, (item, chave))| (i, item, chave.as_str()));
+            busca::buscar(&self.texto, candidatos, &self.usuario, LIMITE_DE_ITENS)
+        };
+
+        let livres = LIMITE.saturating_sub(resultados.len() + acoes.len());
+        let garantidas = arquivos.len().min(VAGAS_DE_ARQUIVOS);
+        itens.truncate(livres.saturating_sub(garantidas).max(minimo));
+        arquivos.truncate(livres.saturating_sub(itens.len()));
+        resultados.extend(itens.into_iter().map(Resultado::Item));
+        resultados.extend(acoes.into_iter().map(Resultado::Acao));
+        resultados.extend(arquivos.into_iter().map(Resultado::Arquivo));
+        resultados
     }
 
     /// Texto que substitui a lista de resultados, quando há algo a dizer.
@@ -371,9 +402,8 @@ impl BuscaRapida {
         if self.erro.is_some() {
             self.erro.as_deref()
         } else if self.texto.trim().is_empty()
-            || self.comando.is_some()
-            || !self.achados.is_empty()
-            || !self.arquivos.is_empty()
+            || !self.resultados.is_empty()
+            || comando_ou_web(&self.texto).is_some()
         {
             None
         } else if self.varredura.is_some() {
@@ -381,74 +411,127 @@ impl BuscaRapida {
         } else if self.listando {
             Some("Procurando arquivos…")
         } else {
-            Some("Nenhum resultado. Para executar um comando, comece com /")
+            Some("Nenhum resultado. Comece com / para um comando ou com ? para pesquisar no Google")
         }
     }
 
-    fn abrir(&mut self, posicao: usize, administrador: bool, context: &ComponentContext<Self>) {
-        if let Some(comando) = self.comando_pronto() {
-            match comando::executar(comando, administrador) {
-                Ok(()) => {
-                    let _ = context.close_window();
-                }
-                Err(erro) if abrir::foi_cancelado(&erro) => {}
-                Err(erro) => self.erro = Some(erro.message()),
-            }
-            return;
-        }
-        let Some(&indice) = self.achados.get(posicao) else {
-            if let Some(arquivo) = self.arquivos.get(posicao - self.achados.len()) {
-                let caminho = arquivo.caminho();
-                // "Executar como administrador" não existe para documentos e pastas.
-                let resultado = if administrador {
-                    abrir::mostrar_no_explorer(&caminho)
-                } else {
-                    let caminho = caminho.to_string_lossy();
-                    abrir::executar(abrir::verbo(false), &caminho, "", &arquivo.pasta)
-                };
-                match resultado {
-                    Ok(()) => {
-                        let _ = context.close_window();
-                    }
-                    Err(erro) if abrir::foi_cancelado(&erro) => {}
-                    Err(erro) => self.erro = Some(format!("{}: {}", arquivo.nome, erro.message())),
-                }
-            }
+    /// `alternativa` é o Ctrl + Enter: como administrador ou, em arquivos, mostrar no Explorador.
+    fn abrir(&mut self, posicao: usize, alternativa: bool, context: &ComponentContext<Self>) {
+        let Some(resultado) = self.resultados.get(posicao).cloned() else {
             return;
         };
-        let item = &self.itens[indice];
-        match abrir::abrir(item, administrador) {
+        let feito = match &resultado {
+            Resultado::Comando(comando) => comando::executar(comando, alternativa),
+            Resultado::Web(texto) => {
+                let endereco = web::endereco(texto);
+                abrir::executar(abrir::verbo(false), &endereco, "", "")
+            }
+            Resultado::Conta(valor) => transferencia::copiar(&conta::formatar(*valor, false)),
+            Resultado::Item(indice) => {
+                let item = &self.itens[*indice];
+                abrir::abrir(item, alternativa).inspect(|()| {
+                    dados::alterar(|usuario| usuario.registrar_uso(&item.id));
+                })
+            }
+            Resultado::Acao(acao) => {
+                if acao.pede_confirmacao() && self.confirmando != Some(*acao) {
+                    self.selecionado = posicao;
+                    self.confirmando = Some(*acao);
+                    return;
+                }
+                match acao.executar() {
+                    Ok(()) => Ok(()),
+                    Err(erro) => {
+                        self.erro = Some(erro);
+                        return;
+                    }
+                }
+            }
+            Resultado::Arquivo(arquivo) => {
+                let caminho = arquivo.caminho();
+                let resultado = if alternativa {
+                    abrir::mostrar_no_explorer(&caminho)
+                } else {
+                    let alvo = caminho.to_string_lossy();
+                    abrir::executar(abrir::verbo(false), &alvo, "", &arquivo.pasta)
+                };
+                resultado.inspect(|()| {
+                    dados::alterar(|usuario| {
+                        usuario.registrar_uso_de_arquivo(&caminho.to_string_lossy());
+                    });
+                })
+            }
+        };
+        match feito {
             Ok(()) => {
-                dados::alterar(|usuario| usuario.registrar_uso(&item.id));
                 let _ = context.close_window();
             }
             Err(erro) if abrir::foi_cancelado(&erro) => {}
-            Err(erro) => self.erro = Some(format!("{}: {}", item.nome, erro.message())),
+            Err(erro) => {
+                let erro = erro.message();
+                self.erro = Some(match &resultado {
+                    Resultado::Item(indice) => format!("{}: {erro}", self.itens[*indice].nome),
+                    Resultado::Arquivo(arquivo) => format!("{}: {erro}", arquivo.nome),
+                    _ => erro,
+                });
+            }
         }
     }
 
-    fn resultado(&self, posicao: usize, item: &Item, context: &ViewContext<Self>) -> View {
-        let imagem = miniatura(item.imagem.as_deref(), 32.0, Stretch::UniformToFill);
-        let imagem = Border::new()
-            .corner_radius(if item.capa { 4.0 } else { 0.0 })
-            .content(imagem);
-        self.linha(
-            posicao,
-            imagem.into(),
-            &item.nome,
-            item.origem.rotulo(),
-            context,
-        )
-    }
-
-    fn linha(
-        &self,
-        posicao: usize,
-        imagem: View,
-        nome: &str,
-        rotulo: &str,
-        context: &ViewContext<Self>,
-    ) -> View {
+    fn linha(&self, posicao: usize, resultado: &Resultado, context: &ViewContext<Self>) -> View {
+        let simbolo = |glifo: &str| -> View { FontIcon::new().glyph(glifo).font_size(20.0).into() };
+        let (imagem, nome, rotulo) = match resultado {
+            Resultado::Comando(comando) => {
+                (simbolo("\u{e756}"), comando.clone(), "Comando".to_owned())
+            }
+            Resultado::Web(texto) => (
+                simbolo("\u{e774}"),
+                texto.clone(),
+                "Pesquisar no Google".to_owned(),
+            ),
+            Resultado::Conta(valor) => (
+                simbolo("\u{e8ef}"),
+                conta::formatar(*valor, true),
+                "Enter copia".to_owned(),
+            ),
+            Resultado::Item(indice) => {
+                let item = &self.itens[*indice];
+                let imagem = Border::new()
+                    .corner_radius(if item.capa { 4.0 } else { 0.0 })
+                    .content(miniatura(
+                        item.imagem.as_deref(),
+                        32.0,
+                        Stretch::UniformToFill,
+                    ));
+                (
+                    imagem.into(),
+                    item.nome.clone(),
+                    item.origem.rotulo().to_owned(),
+                )
+            }
+            Resultado::Acao(acao) => {
+                let confirmando = self.confirmando == Some(*acao);
+                let rotulo = if confirmando {
+                    "Enter de novo para confirmar"
+                } else {
+                    "Windows"
+                };
+                (
+                    simbolo(acao.simbolo()),
+                    acao.nome().to_owned(),
+                    rotulo.to_owned(),
+                )
+            }
+            Resultado::Arquivo(arquivo) => {
+                let imagem = match self.icones.get(&icone(arquivo).0) {
+                    Some(Some(imagem)) => miniatura(Some(imagem), 32.0, Stretch::Uniform),
+                    // Enquanto o ícone não chega, ou se o Windows não o tiver.
+                    _ if arquivo.e_pasta => simbolo("\u{e8b7}"),
+                    _ => simbolo("\u{e8a5}"),
+                };
+                (imagem, arquivo.nome.clone(), resumir(&arquivo.pasta))
+            }
+        };
         let linha = Grid::new()
             .columns([GridLength::Pixel(32.0), GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
@@ -456,7 +539,7 @@ impl BuscaRapida {
                 Border::new().width(32.0).height(32.0).content(imagem),
                 TextBlock::new()
                     .grid_column(1)
-                    .text(nome)
+                    .text(&nome)
                     .vertical_alignment(VerticalAlignment::Center)
                     .text_trimming(TextTrimming::CharacterEllipsis),
                 TextBlock::new()
@@ -504,17 +587,33 @@ impl BuscaRapida {
     }
 }
 
-fn simbolo(arquivo: &arquivos::Achado) -> &'static str {
+/// `None` quando é uma busca comum; `Some(None)` quando só o sinal foi digitado.
+fn comando_ou_web(texto: &str) -> Option<Option<Resultado>> {
+    let (texto, criar): (_, fn(String) -> Resultado) = match comando::extrair(texto) {
+        Some(comando) => (comando, Resultado::Comando),
+        None => (web::extrair(texto)?, Resultado::Web),
+    };
+    Some((!texto.is_empty()).then(|| criar(texto.to_owned())))
+}
+
+/// A chave da miniatura e um arquivo de onde tirá-la. Só programas e atalhos têm ícone próprio; os
+/// demais dividem o do tipo.
+fn icone(arquivo: &Achado) -> (String, PathBuf) {
     if arquivo.e_pasta {
-        return "\u{e8b7}";
+        // Pastas como "Documentos" têm ícone próprio, que não serve às outras.
+        let comum = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        return ("pasta".into(), comum.into());
     }
-    let extensao = arquivo.nome.rsplit_once('.').map_or("", |(_, fim)| fim);
-    match extensao.to_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg" | "ico" | "heic" => "\u{eb9f}",
-        "mp3" | "wav" | "flac" | "ogg" | "m4a" | "wma" => "\u{e8d6}",
-        "mp4" | "mkv" | "avi" | "mov" | "webm" | "wmv" => "\u{e714}",
-        _ => "\u{e8a5}",
-    }
+    let caminho = arquivo.caminho();
+    let extensao = Path::new(&arquivo.nome)
+        .extension()
+        .map(|extensao| extensao.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let chave = match extensao.as_str() {
+        "exe" | "lnk" | "ico" | "url" | "scr" => format!("arquivo:{}", caminho.display()),
+        _ => format!("tipo:{extensao}"),
+    };
+    (chave, caminho)
 }
 
 /// O fim do caminho, que é o que distingue pastas parecidas.

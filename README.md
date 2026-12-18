@@ -6,6 +6,8 @@
 
 Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3, em 64 e 32 bits.
 
+**[Baixar a versão mais recente](https://github.com/SharkSource/FinLauncher/releases/latest)**
+
 - **Biblioteca**: grade ou lista com Menu Iniciar, apps da Store, Steam, Xbox/Game Pass, Epic e GOG,
   além de arquivos, pastas e endereços adicionados por você (botão *Adicionar* ou arrastar e
   soltar).
@@ -17,8 +19,15 @@ Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3, em 64 e
 - **Busca rápida**: `Ctrl + Alt + Espaço` em qualquer lugar. `Enter` abre, `Ctrl + Enter` abre como
   administrador, `Esc` fecha. O atalho pode ser trocado nos ajustes.
 - **Arquivos**: a busca rápida também encontra arquivos e pastas pelo nome, em todos os discos do
-  computador, inclusive os removíveis. `Enter` abre e `Ctrl + Enter` mostra no Explorador. Ficam de fora os itens ocultos, as
-  pastas do Windows e de programas e as geradas por ferramentas, como `node_modules`.
+  computador, inclusive os removíveis. `Enter` abre e `Ctrl + Enter` mostra no Explorador. Ficam de
+  fora os itens ocultos, as pastas do Windows e de programas e as geradas por ferramentas, como
+  `node_modules`. Para filtrar, acrescente a extensão (`relatorio .pdf`) ou `pasta:` (`fotos pasta:`).
+  Os mais abertos sobem.
+- **Calculadora**: `1250/12`, `15% de 320` ou `200 + 10%`; `Enter` copia o resultado. Os números são
+  lidos como em português: `1.250` é mil duzentos e cinquenta, e `1,25` tem decimais.
+- **Ações do Windows**: digite `bloquear`, `suspender`, `reiniciar`, `desligar` ou `lixeira`. As três
+  últimas pedem um segundo `Enter`.
+- **Google**: comece com `?`, como em `?previsão do tempo`, para pesquisar no navegador padrão.
 - **Comandos**: na busca rápida, comece com `/`, como em `/ipconfig` ou `/%APPDATA%`. Programas com
   janela, pastas e endereços abrem direto; o resto roda no PowerShell, em um terminal que continua
   aberto. O que você digita não é gravado.
@@ -53,6 +62,10 @@ cargo build --release --target i686-pc-windows-msvc
 
 A versão de 32 bits é para o Windows de 32 bits e usa o Windows App Runtime x86. No Windows de 64
 bits, use a de 64.
+
+Para gerar os zips e o instalador, com o [Inno Setup 6](https://jrsoftware.org/isinfo.php) instalado,
+use `ferramentas/empacotar.ps1`. No GitHub, enviar uma tag `v1.2.3`, igual à versão do `Cargo.toml`,
+faz o mesmo e publica a versão.
 
 | Argumento | Efeito |
 | --- | --- |

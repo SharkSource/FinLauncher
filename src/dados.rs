@@ -21,6 +21,15 @@ pub struct Uso {
     pub ultimo: u64,
 }
 
+impl Uso {
+    fn registrar(&mut self) {
+        self.vezes = self.vezes.saturating_add(1);
+        self.ultimo = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |tempo| tempo.as_secs());
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Janela {
@@ -38,6 +47,8 @@ pub enum Exibicao {
     Lista,
 }
 
+const MAXIMO_DE_ARQUIVOS: usize = 200;
+
 /// Tudo o que pertence ao usuário; o catálogo, ao contrário, pode ser refeito a qualquer momento.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -53,6 +64,8 @@ pub struct Usuario {
     pub ocultos: BTreeSet<String>,
     pub categorias: BTreeMap<String, String>,
     pub usos: BTreeMap<String, Uso>,
+    /// Por caminho completo; só os `MAXIMO_DE_ARQUIVOS` abertos por último.
+    pub usos_de_arquivos: BTreeMap<String, Uso>,
     pub manuais: Vec<Item>,
 }
 
@@ -69,6 +82,7 @@ impl Default for Usuario {
             ocultos: BTreeSet::new(),
             categorias: BTreeMap::new(),
             usos: BTreeMap::new(),
+            usos_de_arquivos: BTreeMap::new(),
             manuais: Vec::new(),
         }
     }
@@ -76,11 +90,23 @@ impl Default for Usuario {
 
 impl Usuario {
     pub fn registrar_uso(&mut self, id: &str) {
-        let uso = self.usos.entry(id.to_owned()).or_default();
-        uso.vezes = uso.vezes.saturating_add(1);
-        uso.ultimo = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |tempo| tempo.as_secs());
+        self.usos.entry(id.to_owned()).or_default().registrar();
+    }
+
+    pub fn registrar_uso_de_arquivo(&mut self, caminho: &str) {
+        let usos = &mut self.usos_de_arquivos;
+        usos.entry(caminho.to_owned()).or_default().registrar();
+        while usos.len() > MAXIMO_DE_ARQUIVOS {
+            let antigo = usos
+                .iter()
+                .filter(|(outro, _)| *outro != caminho)
+                .min_by_key(|(_, uso)| uso.ultimo)
+                .map(|(outro, _)| outro.clone());
+            match antigo {
+                Some(antigo) => usos.remove(&antigo),
+                None => break,
+            };
+        }
     }
 }
 
@@ -338,5 +364,22 @@ mod testes {
         let usuario: Usuario = serde_json::from_str(r#"{"favoritos":["x"]}"#).unwrap();
         assert!(usuario.fechar_ao_abrir);
         assert!(usuario.favoritos.contains("x"));
+    }
+
+    #[test]
+    fn guarda_so_os_arquivos_mais_recentes() {
+        let mut usuario = Usuario::default();
+        for i in 0..MAXIMO_DE_ARQUIVOS {
+            let uso = Uso {
+                vezes: 9,
+                ultimo: 1 + i as u64,
+            };
+            usuario.usos_de_arquivos.insert(format!("{i:03}"), uso);
+        }
+        usuario.registrar_uso_de_arquivo("novo");
+        usuario.registrar_uso_de_arquivo("novo");
+        assert_eq!(usuario.usos_de_arquivos.len(), MAXIMO_DE_ARQUIVOS);
+        assert!(!usuario.usos_de_arquivos.contains_key("000"));
+        assert_eq!(usuario.usos_de_arquivos["novo"].vezes, 2);
     }
 }

@@ -1,11 +1,13 @@
 use super::biblioteca::{Biblioteca, Mensagem};
 use crate::atalho::Atalho;
+use crate::atualizacao::{self, Situacao};
 use crate::dados::Usuario;
 use windows_reactor::*;
 
 pub fn ver(
     usuario: &Usuario,
     inicia_com_windows: bool,
+    situacao: &Situacao,
     largura: f64,
     context: &ViewContext<Biblioteca>,
 ) -> View {
@@ -64,9 +66,33 @@ pub fn ver(
                             .on_click(context.message(Mensagem::Varrer { refazer: true }))
                             .content("Recarregar"),
                     ),
+                    grupo("Sobre", 16.0),
+                    versao(situacao, context),
                 )),
         )
         .into()
+}
+
+fn versao(situacao: &Situacao, context: &ViewContext<Biblioteca>) -> View {
+    let descricao = match situacao {
+        Situacao::Desconhecida => "Consulta o GitHub só quando você pedir".to_owned(),
+        Situacao::Verificando => "Verificando…".to_owned(),
+        Situacao::EmDia => "Você já tem a versão mais recente".to_owned(),
+        Situacao::Nova(versao) => format!("A versão {versao} está disponível"),
+        Situacao::Falhou => "Não foi possível verificar. Confira a conexão e tente de novo".into(),
+    };
+    let (acao, rotulo) = match situacao {
+        Situacao::Nova(_) => (Mensagem::BaixarAtualizacao, "Abrir a página"),
+        _ => (Mensagem::VerificarAtualizacao, "Verificar atualizações"),
+    };
+    cartao(
+        &format!("FinLauncher {}", atualizacao::ATUAL),
+        descricao,
+        Button::new()
+            .is_enabled(*situacao != Situacao::Verificando)
+            .on_click(context.message(acao))
+            .content(rotulo),
+    )
 }
 
 fn grupo(titulo: &str, acima: f64) -> TextBlock {

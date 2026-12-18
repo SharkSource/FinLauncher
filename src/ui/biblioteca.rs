@@ -1,6 +1,7 @@
 use super::ajustes;
 use super::ladrilho::{Acao, ESPACO, Entrada, Fileira, Formato, Ladrilho, Linha};
 use crate::atalho::Atalho;
+use crate::atualizacao::{self, Situacao};
 use crate::catalogo::{self, Item, Origem};
 use crate::categoria::{self, Categoria};
 use crate::dados::{self, Exibicao, Janela, Usuario};
@@ -139,6 +140,9 @@ pub enum Mensagem {
     IniciarComWindows(bool),
     FecharAoAbrir(bool),
     RestaurarOcultos,
+    VerificarAtualizacao,
+    Atualizacao(Situacao),
+    BaixarAtualizacao,
     FecharAviso,
 }
 
@@ -170,6 +174,7 @@ pub struct Biblioteca {
     dialogo: Option<Dialogo>,
     aviso: Option<String>,
     inicia_com_windows: bool,
+    atualizacao: Situacao,
     campo_busca: ElementRef<TextBox>,
     posicao_inicial: Option<WindowPlacement>,
 }
@@ -211,6 +216,7 @@ impl Component for Biblioteca {
             dialogo: None,
             aviso: None,
             inicia_com_windows: inicializacao::ativa(),
+            atualizacao: Situacao::default(),
             campo_busca: ElementRef::new(),
             posicao_inicial,
         };
@@ -366,6 +372,19 @@ impl Component for Biblioteca {
                 self.usuario = dados::alterar(|usuario| usuario.atalho = atalho);
                 self.aviso = (!residente::recarregar_atalho())
                     .then(|| format!("{} já está em uso por outro programa.", atalho.rotulo()));
+            }
+            Mensagem::VerificarAtualizacao => {
+                if self.atualizacao != Situacao::Verificando {
+                    self.atualizacao = Situacao::Verificando;
+                    context.spawn_background(|_| Mensagem::Atualizacao(atualizacao::verificar()));
+                }
+            }
+            Mensagem::Atualizacao(situacao) => self.atualizacao = situacao,
+            Mensagem::BaixarAtualizacao => {
+                if let Err(erro) = abrir::executar(abrir::verbo(false), atualizacao::PAGINA, "", "")
+                {
+                    self.aviso = Some(erro.message());
+                }
             }
             Mensagem::Ordem(indice) => {
                 if let Some(&ordem) = indice.and_then(|i| Ordem::TODAS.get(i))
@@ -1136,6 +1155,7 @@ impl Biblioteca {
             return ajustes::ver(
                 &self.usuario,
                 self.inicia_com_windows,
+                &self.atualizacao,
                 self.disponivel(),
                 context,
             );

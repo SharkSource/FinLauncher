@@ -8,8 +8,10 @@
 //! seguintes são os nomes dentro dela, com `\` no fim quando são pastas. `>` e `\` não existem em
 //! nomes do Windows.
 
+use crate::dados::Uso;
 use crate::{busca, dados};
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
@@ -190,13 +192,76 @@ fn percorrer(raiz: &str) -> io::Result<String> {
     Ok(lista)
 }
 
-/// Os melhores resultados primeiro; entre iguais, os menos profundos e de nome mais curto.
-pub fn buscar(consulta: &str, listas: &[String], limite: usize) -> Vec<Achado> {
-    let consulta = busca::normalizar(consulta.trim());
-    if consulta.chars().count() < MINIMO_DE_LETRAS {
+/// O que foi digitado, sem os filtros: `relatorio .pdf` ou `fotos pasta:`.
+struct Pedido {
+    texto: String,
+    extensoes: Vec<String>,
+    so_pastas: bool,
+}
+
+impl Pedido {
+    fn novo(consulta: &str) -> Self {
+        let mut pedido = Self {
+            texto: String::new(),
+            extensoes: Vec::new(),
+            so_pastas: false,
+        };
+        let mut palavras = Vec::new();
+        let consulta = busca::normalizar(consulta);
+        for mut palavra in consulta.split_whitespace() {
+            if let Some(resto) = palavra.strip_prefix("pasta:") {
+                pedido.so_pastas = true;
+                palavra = resto;
+            }
+            match palavra.strip_prefix('.') {
+                Some(extensao)
+                    if !extensao.is_empty() && extensao.chars().all(char::is_alphanumeric) =>
+                {
+                    pedido.extensoes.push(extensao.to_owned());
+                }
+                _ if palavra.is_empty() => {}
+                _ => palavras.push(palavra),
+            }
+        }
+        pedido.texto = palavras.join(" ");
+        pedido
+    }
+
+    fn tem_filtro(&self) -> bool {
+        self.so_pastas || !self.extensoes.is_empty()
+    }
+
+    fn aceita(&self, nome: &str, e_pasta: bool) -> bool {
+        if self.so_pastas && !e_pasta {
+            return false;
+        }
+        self.extensoes.is_empty()
+            || (!e_pasta
+                && nome
+                    .rsplit_once('.')
+                    .is_some_and(|(_, fim)| self.extensoes.iter().any(|extensao| extensao == fim)))
+    }
+}
+
+/// A consulta restringe o tipo do arquivo.
+pub fn tem_filtro(consulta: &str) -> bool {
+    Pedido::novo(consulta).tem_filtro()
+}
+
+/// Os melhores resultados primeiro; entre iguais, os mais usados, os menos profundos e os de nome
+/// mais curto.
+pub fn buscar(
+    consulta: &str,
+    listas: &[String],
+    usos: &BTreeMap<String, Uso>,
+    limite: usize,
+) -> Vec<Achado> {
+    let pedido = Pedido::novo(consulta);
+    if pedido.texto.chars().count() < MINIMO_DE_LETRAS && !pedido.tem_filtro() {
         return Vec::new();
     }
-    let palavras: Vec<&str> = consulta.split_whitespace().collect();
+    let palavras: Vec<&str> = pedido.texto.split(' ').collect();
+    let mut caminho = String::new();
     let mut achados = Vec::new();
     let mut chave = String::new();
     for lista in listas {
@@ -215,7 +280,20 @@ pub fn buscar(consulta: &str, listas: &[String], limite: usize) -> Vec<Achado> {
             } else {
                 chave = busca::normalizar(nome);
             }
-            if let Some(pontos) = pontuar(&consulta, &palavras, &chave) {
+            if !pedido.aceita(&chave, nome.len() != linha.len()) {
+                continue;
+            }
+            if let Some(mut pontos) = pontuar(&pedido.texto, &palavras, &chave) {
+                if !usos.is_empty() {
+                    caminho.clear();
+                    caminho.push_str(pasta);
+                    if !pasta.ends_with('\\') {
+                        caminho.push('\\');
+                    }
+                    caminho.push_str(nome);
+                    // Como nos apps, o uso não supera uma combinação melhor.
+                    pontos += usos.get(&caminho).map_or(0, |uso| uso.vezes.min(9) * 10);
+                }
                 achados.push((Reverse(pontos), nivel, nome.len(), pasta, linha));
             }
         }
@@ -235,6 +313,10 @@ pub fn buscar(consulta: &str, listas: &[String], limite: usize) -> Vec<Achado> {
 /// Sem as combinações soltas que servem aos apps (iniciais, letras salteadas): entre milhares de
 /// arquivos, elas só trariam ruído.
 fn pontuar(consulta: &str, palavras: &[&str], nome: &str) -> Option<u32> {
+    if consulta.is_empty() {
+        // Só o filtro foi digitado, e tudo o que ele aceita serve.
+        return Some(100);
+    }
     let sem_extensao = nome.rsplit_once('.').map_or(nome, |(inicio, _)| inicio);
     if sem_extensao == consulta {
         return Some(1000);
@@ -249,7 +331,7 @@ mod testes {
     use super::*;
 
     fn nomes(consulta: &str, lista: &str) -> Vec<String> {
-        buscar(consulta, &[lista.to_owned()], 10)
+        buscar(consulta, &[lista.to_owned()], &BTreeMap::new(), 10)
             .into_iter()
             .map(|achado| achado.caminho().to_string_lossy().into_owned())
             .collect()
@@ -271,7 +353,7 @@ mod testes {
             nomes("final relatório", lista),
             [r"D:\notas\Relatório 2024 final.pdf"]
         );
-        let pasta = &buscar("notas", &[lista.to_owned()], 10)[0];
+        let pasta = &buscar("notas", &[lista.to_owned()], &BTreeMap::new(), 10)[0];
         assert!(pasta.e_pasta && pasta.nome == "notas");
     }
 
@@ -282,6 +364,44 @@ mod testes {
         assert!(nomes("", lista).is_empty());
         assert!(nomes("bct", lista).is_empty());
         assert_eq!(nomes("ab", lista), [r"D:\abacate.txt"]);
+    }
+
+    #[test]
+    fn filtra_por_tipo() {
+        let lista = ">D:\\\nfotos\\\nfotos.pdf\nfotos.PDF.txt\nFOTOS.TXT\noutro.pdf\n.gitignore\n";
+        assert_eq!(nomes("fotos .pdf", lista), [r"D:\fotos.pdf"]);
+        assert_eq!(nomes(".pdf", lista), [r"D:\fotos.pdf", r"D:\outro.pdf"]);
+        assert_eq!(nomes(".PDF outro", lista), [r"D:\outro.pdf"]);
+        assert_eq!(nomes("fotos pasta:", lista), [r"D:\fotos"]);
+        assert_eq!(nomes("pasta:fotos", lista), [r"D:\fotos"]);
+        assert_eq!(nomes(".gitignore", lista), [r"D:\.gitignore"]);
+        assert_eq!(nomes("outro .pdf .txt", lista), [r"D:\outro.pdf"]);
+        for filtrada in [".pdf", "pasta:", "x .pdf"] {
+            assert!(tem_filtro(filtrada), "{filtrada}");
+        }
+        for comum in ["node.js", "...", ". .", "pasta", ""] {
+            assert!(!tem_filtro(comum), "{comum}");
+        }
+    }
+
+    #[test]
+    fn o_uso_desempata_sem_superar_uma_combinacao_melhor() {
+        let lista = ">D:\\\nnota a.txt\nnota b.txt\numa nota.txt\n>D:\\x\nnota c.txt\n";
+        let usos = [
+            (r"D:\x\nota c.txt", 2),
+            (r"D:\nota b.txt", 1),
+            (r"D:\uma nota.txt", 999),
+        ]
+        .map(|(caminho, vezes)| (caminho.to_owned(), Uso { vezes, ultimo: 1 }))
+        .into();
+        let achados: Vec<_> = buscar("nota", &[lista.to_owned()], &usos, 10)
+            .into_iter()
+            .map(|achado| achado.nome)
+            .collect();
+        assert_eq!(
+            achados,
+            ["nota c.txt", "nota b.txt", "nota a.txt", "uma nota.txt"]
+        );
     }
 
     #[test]

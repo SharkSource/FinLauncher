@@ -1,6 +1,7 @@
 //! Miniaturas em disco. A interface só decodifica imagens já no tamanho de exibição,
 //! o que mantém a memória baixa mesmo com capas originais de 600x900.
 
+use crate::{com, dados};
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,24 @@ impl Gerador {
         }
         destino.is_file().then_some(destino)
     }
+}
+
+/// Ícones do Shell, cada um guardado no cache com a chave dada.
+pub fn icones_de_arquivos(pedidos: Vec<(String, PathBuf)>) -> Vec<(String, Option<PathBuf>)> {
+    // Uma thread própria pode iniciar o COM como o Shell exige.
+    std::thread::spawn(move || {
+        let _com = com::Apartamento::novo();
+        let mut gerador = Gerador::novo(dados::pasta_imagens(), false);
+        pedidos
+            .into_iter()
+            .map(|(chave, caminho)| {
+                let imagem = gerador.icone_de_caminho(&chave, &caminho);
+                (chave, imagem)
+            })
+            .collect()
+    })
+    .join()
+    .unwrap_or_default()
 }
 
 unsafe fn extrair(

@@ -1,21 +1,26 @@
 #![windows_subsystem = "windows"]
 
 mod abrir;
+mod acoes;
 mod ambiente;
 mod arquivos;
 mod atalho;
+mod atualizacao;
 mod busca;
 mod catalogo;
 mod categoria;
 mod com;
 mod comando;
+mod conta;
 mod dados;
 mod imagens;
 mod inicializacao;
 mod ordem;
 mod residente;
 mod seletor;
+mod transferencia;
 mod ui;
+mod web;
 
 use residente::Tela;
 
@@ -51,7 +56,7 @@ fn diagnostico_de_arquivos(consulta: &str) {
     let listas = arquivos::carregar();
     let carregadas = inicio.elapsed();
     let inicio = std::time::Instant::now();
-    let achados = arquivos::buscar(consulta, &listas, 20);
+    let achados = arquivos::buscar(consulta, &listas, &Default::default(), 20);
     println!(
         "{} linhas carregadas em {carregadas:?}; pesquisa em {:?}",
         listas.iter().map(|l| l.lines().count()).sum::<usize>(),
