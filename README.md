@@ -8,30 +8,73 @@ Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3, em 64 e
 
 **[Baixar a versão mais recente](https://github.com/SharkSource/FinLauncher/releases/latest)**
 
-- **Biblioteca**: grade ou lista com Menu Iniciar, apps da Store, Steam, Xbox/Game Pass, Epic e GOG,
-  além de arquivos, pastas e endereços adicionados por você (botão *Adicionar* ou arrastar e
-  soltar).
+## Instalar
+
+Na página da versão, baixe um destes arquivos:
+
+- **`finlauncher-…-instalador.exe`** (recomendado): escolhe entre 64 e 32 bits e instala só para o seu
+  usuário, sem precisar de administrador. Se faltar o Windows App Runtime, ele o baixa da Microsoft;
+  essa parte pode pedir permissão. Para remover, use *Aplicativos instalados*, nas Configurações do
+  Windows.
+- **`finlauncher-…-x64.zip`** ou **`…-x86.zip`**: sem instalação, para quem já tem o
+  [Windows App Runtime](https://learn.microsoft.com/windows/apps/windows-app-sdk/downloads) 2.6.4 ou
+  mais novo.
+
+Requer o Windows 10 1809 ou mais novo. O programa não tem assinatura digital, então o Windows pode
+exibir um aviso na primeira vez. As somas SHA-256 acompanham cada versão.
+
+Para atualizar, abra *Ajustes*, clique em *Verificar atualizações* e rode o instalador novo. Os
+favoritos e as preferências são mantidos.
+
+## Busca rápida
+
+`Ctrl + Alt + Espaço` abre a busca em qualquer lugar; a combinação pode ser trocada nos *Ajustes*.
+
+| Digite | Para |
+| --- | --- |
+| `bloco` | Abrir apps, jogos e atalhos |
+| `relatorio` | Encontrar arquivos e pastas pelo nome, em todos os discos |
+| `relatorio .pdf` ou `fotos pasta:` | Ver só um tipo de arquivo ou só pastas |
+| `1250/12`, `15% de 320` ou `200 + 10%` | Calcular; `Enter` copia o resultado |
+| `bloquear`, `suspender`, `reiniciar`, `desligar` ou `lixeira` | Comandar o Windows; as três últimas pedem um segundo `Enter` |
+| `?previsão do tempo` | Pesquisar no Google, no navegador padrão |
+| `/ipconfig` ou `/%APPDATA%` | Executar um comando ou abrir uma pasta |
+
+| Tecla | Efeito |
+| --- | --- |
+| `Enter` | Abre |
+| `Ctrl + Enter` | Abre como administrador; em arquivos, mostra no Explorador |
+| `Ctrl + 1` a `Ctrl + 9` | Abre um favorito direto |
+| Setas | Escolhem o item |
+| `Esc` | Fecha |
+
+- **Favoritos**: aparecem lado a lado antes de você digitar, na ordem que escolher. O botão direito
+  em um item o adiciona, remove ou muda de lugar.
+- **Arquivos**: inclui os discos removíveis, e os mais abertos sobem. Ficam de fora os itens ocultos,
+  as pastas do Windows e de programas e as geradas por ferramentas, como `node_modules`.
+- **Calculadora**: os números são lidos como em português. `1.250` é mil duzentos e cinquenta, e
+  `1,25` tem decimais.
+- **Comandos**: programas com janela, pastas e endereços abrem direto; o resto roda no PowerShell, em
+  um terminal que continua aberto.
+
+## Biblioteca
+
+- **Fontes**: Menu Iniciar, apps da Store, Steam, Xbox/Game Pass, Epic e GOG, além de arquivos,
+  pastas e endereços adicionados por você (botão *Adicionar* ou arrastar e soltar).
 - **Categorias**: cada item é classificado sozinho pelo programa que abre (Jogos, Internet,
   Desenvolvimento, Sistema…). Para mudar ou criar uma categoria, clique com o botão direito no item.
-  A lista pode ser filtrada por categoria e origem e ordenada por nome ou uso.
-- **Favoritos**: passe o mouse sobre um item e clique na estrela. Eles abrem a tela *Tudo* e a busca
-  rápida, onde ficam lado a lado: as setas escolhem, `Enter` abre, e `Ctrl + 1` a `Ctrl + 9` abrem direto.
-  Para mudar a ordem, clique com o botão direito.
-- **Busca rápida**: `Ctrl + Alt + Espaço` em qualquer lugar. `Enter` abre, `Ctrl + Enter` abre como
-  administrador, `Esc` fecha. O atalho pode ser trocado nos ajustes.
-- **Arquivos**: a busca rápida também encontra arquivos e pastas pelo nome, em todos os discos do
-  computador, inclusive os removíveis. `Enter` abre e `Ctrl + Enter` mostra no Explorador. Ficam de
-  fora os itens ocultos, as pastas do Windows e de programas e as geradas por ferramentas, como
-  `node_modules`. Para filtrar, acrescente a extensão (`relatorio .pdf`) ou `pasta:` (`fotos pasta:`).
-  Os mais abertos sobem.
-- **Calculadora**: `1250/12`, `15% de 320` ou `200 + 10%`; `Enter` copia o resultado. Os números são
-  lidos como em português: `1.250` é mil duzentos e cinquenta, e `1,25` tem decimais.
-- **Ações do Windows**: digite `bloquear`, `suspender`, `reiniciar`, `desligar` ou `lixeira`. As três
-  últimas pedem um segundo `Enter`.
-- **Google**: comece com `?`, como em `?previsão do tempo`, para pesquisar no navegador padrão.
-- **Comandos**: na busca rápida, comece com `/`, como em `/ipconfig` ou `/%APPDATA%`. Programas com
-  janela, pastas e endereços abrem direto; o resto roda no PowerShell, em um terminal que continua
-  aberto. O que você digita não é gravado.
+- **Exibição**: grade ou lista, com filtros por categoria e origem e ordem por nome ou uso.
+- **Favoritos**: passe o mouse sobre um item e clique na estrela. Eles abrem a tela *Tudo* e são os
+  mesmos da busca rápida.
+
+## Privacidade
+
+Os dados ficam só no computador, em `%LOCALAPPDATA%\FinLauncher`: preferências, favoritos, contagem de
+uso, a lista de apps e seus ícones, as listas de nomes de arquivos e os caminhos dos 200 últimos
+abertos pela busca. Os comandos e as pesquisas que você digita não são gravados.
+
+O FinLauncher só acessa a internet quando você clica em *Verificar atualizações*. As pesquisas no
+Google são abertas pelo navegador.
 
 ## Como fica leve
 
@@ -65,8 +108,9 @@ A versão de 32 bits é para o Windows de 32 bits e usa o Windows App Runtime x8
 bits, use a de 64.
 
 Para gerar os zips e o instalador, com o [Inno Setup 6](https://jrsoftware.org/isinfo.php) instalado,
-use `ferramentas/empacotar.ps1`. No GitHub, enviar uma tag `v1.2.3`, igual à versão do `Cargo.toml`,
-faz o mesmo e publica a versão.
+use `ferramentas/empacotar.ps1`. No GitHub, cada envio ao `master` é testado em 64 e 32 bits, e uma
+tag `v1.2.3`, igual à versão do `Cargo.toml`, gera os pacotes, testa o instalador em uma máquina limpa
+e publica a versão.
 
 | Argumento | Efeito |
 | --- | --- |
@@ -76,21 +120,24 @@ faz o mesmo e publica a versão.
 | `--arquivos` | Atualiza as listas de arquivos; com um texto em seguida, pesquisa nelas |
 | `--varrer` | Lista na saída padrão o que foi encontrado (use com `\| more`) |
 
-Os dados ficam em `%LOCALAPPDATA%\FinLauncher`; a variável `FINLAUNCHER_DADOS` aponta outra pasta, útil em
-testes.
+A variável `FINLAUNCHER_DADOS` aponta outra pasta para os dados, útil em testes.
 
 ## Código
 
 - `src/residente.rs`: bandeja, atalho global e criação dos processos de interface
-- `src/catalogo/`: uma fonte por arquivo
-- `src/comando.rs`: comandos da busca rápida
-- `src/categoria.rs`: regras das categorias automáticas (para ensinar um programa novo, inclua o
-  nome dele em `REGRAS`)
-- `src/ordem.rs`: critérios de classificação
-- `src/imagens.rs`: extração e redução de ícones e capas
-- `src/dados.rs`: preferências e cache
 - `src/ui/`: telas em [`windows-reactor`](https://crates.io/crates/windows-reactor) (preview da
   Microsoft: a API pode mudar entre versões)
+- `src/catalogo/`: uma fonte por arquivo
+- `src/categoria.rs`: regras das categorias automáticas (para ensinar um programa novo, inclua o
+  nome dele em `REGRAS`)
+- `src/busca.rs` e `src/ordem.rs`: classificação dos resultados e da biblioteca
+- `src/arquivos.rs`: listas e pesquisa de arquivos
+- `src/comando.rs`, `src/conta.rs`, `src/acoes.rs` e `src/web.rs`: comandos, calculadora, ações do
+  Windows e Google
+- `src/imagens.rs`: extração e redução de ícones e capas
+- `src/dados.rs`: preferências e cache
+- `src/atualizacao.rs`: consulta à versão mais recente
+- `instalador/`, `ferramentas/` e `.github/workflows/`: instalador, empacotamento e automação
 
 ## Licença
 
