@@ -50,7 +50,7 @@ struct BuscaRapida {
     chaves: Vec<String>,
     usuario: Usuario,
     texto: String,
-    /// O texto começa com `>`: em vez de buscar, executa.
+    /// O texto começa com `/`: em vez de buscar, executa.
     comando: Option<String>,
     achados: Vec<usize>,
     selecionado: usize,
@@ -223,7 +223,7 @@ impl Component for BuscaRapida {
                                 .height(40.0)
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .padding(Thickness::xy(12.0, 9.0))
-                                .placeholder_text("Buscar, ou > para executar um comando")
+                                .placeholder_text("Buscar, ou / para executar um comando")
                                 .automation_name("Busca rápida")
                                 .text(&self.texto)
                                 .on_text_changed(
@@ -283,7 +283,7 @@ impl BuscaRapida {
         } else if self.varredura.is_some() {
             Some("Procurando apps e jogos…")
         } else {
-            Some("Nenhum resultado. Para executar um comando, comece com >")
+            Some("Nenhum resultado. Para executar um comando, comece com /")
         }
     }
 

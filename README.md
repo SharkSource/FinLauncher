@@ -12,7 +12,7 @@ Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3. Somente
   rápida.
 - **Busca rápida**: `Ctrl + Alt + Espaço` em qualquer lugar. `Enter` abre, `Ctrl + Enter` abre como
   administrador, `Esc` fecha. O atalho pode ser trocado nos ajustes.
-- **Comandos**: na busca rápida, comece com `>`, como em `> ipconfig` ou `> %APPDATA%`. Programas com
+- **Comandos**: na busca rápida, comece com `/`, como em `/ipconfig` ou `/%APPDATA%`. Programas com
   janela, pastas e endereços abrem direto; o resto roda no PowerShell, em um terminal que continua
   aberto. O que você digita não é gravado.
 

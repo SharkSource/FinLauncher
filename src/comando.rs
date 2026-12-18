@@ -1,4 +1,4 @@
-//! Comandos digitados na busca rápida depois de `>`.
+//! Comandos digitados na busca rápida depois de `/`.
 //!
 //! Programas com janela, pastas, documentos e endereços abrem direto, como no Win + R. O resto
 //! roda no PowerShell, em um terminal que continua aberto para mostrar o resultado.
@@ -12,9 +12,9 @@ use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::UI::Shell::{SHGFI_EXETYPE, SHGetFileInfoW};
 use windows::core::{HSTRING, Result};
 
-/// O comando em "> comando"; `None` quando o texto é uma busca comum.
+/// O comando em "/comando"; `None` quando o texto é uma busca comum.
 pub fn extrair(texto: &str) -> Option<&str> {
-    Some(texto.trim_start().strip_prefix('>')?.trim())
+    Some(texto.trim_start().strip_prefix('/')?.trim())
 }
 
 pub fn executar(comando: &str, administrador: bool) -> Result<()> {
@@ -196,10 +196,11 @@ mod testes {
 
     #[test]
     fn so_o_sinal_no_inicio_indica_comando() {
-        assert_eq!(extrair("> ping 1.1.1.1 "), Some("ping 1.1.1.1"));
-        assert_eq!(extrair("  >dir"), Some("dir"));
-        assert_eq!(extrair(">"), Some(""));
-        assert_eq!(extrair("a > b"), None);
+        assert_eq!(extrair("/ ping 1.1.1.1 "), Some("ping 1.1.1.1"));
+        assert_eq!(extrair("  /dir"), Some("dir"));
+        assert_eq!(extrair("/"), Some(""));
+        assert_eq!(extrair("a / b"), None);
+        assert_eq!(extrair("> ping"), None);
         assert_eq!(extrair("ping"), None);
     }
 
