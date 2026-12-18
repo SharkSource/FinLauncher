@@ -16,7 +16,7 @@ pub fn ver(
         .content(
             StackPanel::new()
                 .spacing(8.0)
-                .width(largura.min(720.0))
+                .width(largura)
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .margin(Thickness::new(24.0, 0.0, 24.0, 24.0))
                 .children((
@@ -107,6 +107,8 @@ fn alternador(ligado: bool, nome: &str) -> ToggleSwitch {
     ToggleSwitch::new()
         .is_on(ligado)
         .min_width(0.0)
+        // O controle reserva este espaço para um texto ao lado, que aqui não existe.
+        .margin(Thickness::new(0.0, 0.0, -12.0, 0.0))
         .on_content("")
         .off_content("")
         .automation_name(nome)
