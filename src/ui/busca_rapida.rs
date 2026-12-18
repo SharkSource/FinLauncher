@@ -1,0 +1,371 @@
+use super::miniatura;
+use crate::catalogo::{self, Item};
+use crate::dados::{self, Usuario};
+use crate::{abrir, busca};
+use std::rc::Rc;
+use std::time::Duration;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
+};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongPtrW, PostMessageW,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WS_CAPTION,
+    WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+};
+use windows_reactor::*;
+
+const LARGURA: f64 = 640.0;
+const ALTURA_CAMPO: f64 = 64.0;
+const ALTURA_RESULTADO: f64 = 52.0;
+const RODAPE: f64 = 8.0;
+const LIMITE: usize = 7;
+const VALIDADE_DO_CATALOGO: Duration = Duration::from_secs(10 * 60);
+
+pub fn executar() {
+    if let Err(erro) = App::run_component::<BuscaRapida>(posicao()) {
+        eprintln!("a busca rápida terminou com erro: {erro}");
+    }
+}
+
+#[derive(Clone)]
+enum Mensagem {
+    Nada,
+    Texto(String),
+    Mover(isize),
+    Confirmar { administrador: bool },
+    Escolher(usize),
+    Fechar,
+    Varrido(Vec<Item>),
+}
+
+struct BuscaRapida {
+    itens: Vec<Item>,
+    chaves: Vec<String>,
+    usuario: Usuario,
+    texto: String,
+    achados: Vec<usize>,
+    selecionado: usize,
+    erro: Option<String>,
+    varredura: Option<ComponentTask>,
+    campo: ElementRef<TextBox>,
+}
+
+impl Component for BuscaRapida {
+    type Input = Option<ScreenPoint>;
+    type Message = Mensagem;
+
+    fn create(_: &Self::Input, context: &ComponentContext<Self>) -> Self {
+        let usuario = dados::usuario();
+        // Dentro da validade, nem toca nas fontes: a janela abre, lê o cache e pronto.
+        let varredura = dados::idade_do_catalogo()
+            .is_none_or(|idade| idade > VALIDADE_DO_CATALOGO)
+            .then(|| {
+                let manuais = usuario.manuais.clone();
+                context
+                    .spawn_background(move |_| Mensagem::Varrido(catalogo::varrer(manuais, false)))
+            });
+        let _ = context.run_window(|janela| {
+            preparar_janela(HWND(janela.as_raw()));
+            Mensagem::Nada
+        });
+        let mut busca = Self {
+            itens: Vec::new(),
+            chaves: Vec::new(),
+            usuario,
+            texto: String::new(),
+            achados: Vec::new(),
+            selecionado: 0,
+            erro: None,
+            varredura,
+            campo: ElementRef::new(),
+        };
+        busca.receber(dados::catalogo());
+        busca
+    }
+
+    fn update(&mut self, mensagem: Mensagem, context: &ComponentContext<Self>) {
+        match mensagem {
+            Mensagem::Nada => {}
+            Mensagem::Texto(texto) => {
+                if texto != self.texto {
+                    self.texto = texto;
+                    self.procurar();
+                }
+            }
+            Mensagem::Mover(passo) => {
+                let total = self.achados.len() as isize;
+                if total > 0 {
+                    self.selecionado =
+                        (self.selecionado as isize + passo).rem_euclid(total) as usize;
+                }
+            }
+            Mensagem::Confirmar { administrador } => {
+                self.abrir(self.selecionado, administrador, context);
+            }
+            Mensagem::Escolher(indice) => self.abrir(indice, false, context),
+            Mensagem::Fechar => {
+                let _ = context.close_window();
+            }
+            Mensagem::Varrido(itens) => {
+                self.varredura = None;
+                self.receber(itens);
+            }
+        }
+    }
+
+    fn view(&self, posicao: &Self::Input, context: &mut ViewContext<Self>) -> View {
+        let recado = self.recado();
+        let linhas = match recado {
+            Some(_) => 1,
+            None => self.achados.len(),
+        };
+        let mut altura = ALTURA_CAMPO;
+        if linhas > 0 {
+            altura += linhas as f64 * ALTURA_RESULTADO + RODAPE;
+        }
+        let mut aparencia = WindowVisuals::new()
+            .backdrop(SystemBackdrop::Acrylic)
+            .client_size(LARGURA, altura)
+            .always_on_top(true)
+            .minimizable(false)
+            .maximizable(false);
+        if let Some(posicao) = posicao {
+            aparencia = aparencia.initial_position(*posicao);
+        }
+        context.window_title("Busca rápida do Lancher");
+        context.window_visuals(aparencia);
+        let campo = self.campo.clone();
+        context.use_effect("foco", (), move || {
+            let _ = campo.request_focus();
+            None
+        });
+
+        let context = &*context;
+        let lista: Vec<View> = match recado {
+            Some(recado) => vec![
+                TextBlock::new()
+                    .text(recado)
+                    .opacity(0.7)
+                    .margin(Thickness::xy(20.0, 12.0))
+                    .into(),
+            ],
+            None => self
+                .achados
+                .iter()
+                .enumerate()
+                .map(|(i, &indice)| self.resultado(i, &self.itens[indice], context))
+                .collect(),
+        };
+        let sender = context.sender();
+        Border::new()
+            .on_preview_key_down(RoutedCallback::new(move |tecla: KeyEventInfo| {
+                let mensagem = match tecla.key {
+                    VirtualKey::DOWN => Mensagem::Mover(1),
+                    VirtualKey::UP => Mensagem::Mover(-1),
+                    VirtualKey::ESCAPE => Mensagem::Fechar,
+                    VirtualKey::ENTER if tecla.status.was_down => return true,
+                    VirtualKey::ENTER => Mensagem::Confirmar {
+                        administrador: tecla.modifiers.contains(InputModifiers::CONTROL),
+                    },
+                    _ => return false,
+                };
+                let _ = sender.send(mensagem);
+                true
+            }))
+            .content(
+                StackPanel::new().children((
+                    Border::new().padding(12.0).height(ALTURA_CAMPO).content(
+                        TextBox::new()
+                            .element_ref(&self.campo)
+                            .height(40.0)
+                            .padding(Thickness::xy(12.0, 9.0))
+                            .placeholder_text("Abrir app, jogo ou atalho")
+                            .automation_name("Busca rápida")
+                            .text(&self.texto)
+                            .on_text_changed(
+                                context
+                                    .callback(|texto: Rc<str>| Mensagem::Texto(texto.to_string())),
+                            ),
+                    ),
+                    StackPanel::new().children(lista),
+                )),
+            )
+            .into()
+    }
+}
+
+impl BuscaRapida {
+    fn receber(&mut self, itens: Vec<Item>) {
+        self.chaves = itens
+            .iter()
+            .map(|item| busca::normalizar(&item.nome))
+            .collect();
+        self.itens = itens;
+        self.procurar();
+    }
+
+    fn procurar(&mut self) {
+        let candidatos = self
+            .itens
+            .iter()
+            .zip(&self.chaves)
+            .enumerate()
+            .map(|(i, (item, chave))| (i, item, chave.as_str()));
+        self.achados = busca::buscar(&self.texto, candidatos, &self.usuario, LIMITE);
+        self.selecionado = 0;
+        self.erro = None;
+    }
+
+    /// Texto que substitui a lista de resultados, quando há algo a dizer.
+    fn recado(&self) -> Option<&str> {
+        if self.erro.is_some() {
+            self.erro.as_deref()
+        } else if self.texto.trim().is_empty() || !self.achados.is_empty() {
+            None
+        } else if self.varredura.is_some() {
+            Some("Procurando apps e jogos…")
+        } else {
+            Some("Nenhum resultado.")
+        }
+    }
+
+    fn abrir(&mut self, posicao: usize, administrador: bool, context: &ComponentContext<Self>) {
+        let Some(&indice) = self.achados.get(posicao) else {
+            return;
+        };
+        let item = &self.itens[indice];
+        match abrir::abrir(item, administrador) {
+            Ok(()) => {
+                dados::alterar(|usuario| usuario.registrar_uso(&item.id));
+                let _ = context.close_window();
+            }
+            Err(erro) if abrir::foi_cancelado(&erro) => {}
+            Err(erro) => self.erro = Some(format!("{}: {}", item.nome, erro.message())),
+        }
+    }
+
+    fn resultado(&self, posicao: usize, item: &Item, context: &ViewContext<Self>) -> View {
+        let linha = Grid::new()
+            .columns([GridLength::Pixel(32.0), GridLength::STAR, GridLength::Auto])
+            .column_spacing(12.0)
+            .children((
+                Border::new()
+                    .width(32.0)
+                    .height(32.0)
+                    .corner_radius(if item.capa { 4.0 } else { 0.0 })
+                    .content(miniatura(
+                        item.imagem.as_deref(),
+                        32.0,
+                        Stretch::UniformToFill,
+                    )),
+                TextBlock::new()
+                    .grid_column(1)
+                    .text(&item.nome)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .text_trimming(TextTrimming::CharacterEllipsis),
+                TextBlock::new()
+                    .grid_column(2)
+                    .text(item.origem.rotulo())
+                    .font_size(12.0)
+                    .opacity(0.6)
+                    .vertical_alignment(VerticalAlignment::Center),
+            ));
+        let botao = Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .height(ALTURA_RESULTADO)
+            .padding(Thickness::xy(12.0, 0.0))
+            .automation_name(&item.nome)
+            .on_click(context.message(Mensagem::Escolher(posicao)))
+            .content(linha);
+        let fundo = if posicao == self.selecionado {
+            Color::argb(40, 128, 128, 128)
+        } else {
+            Color::transparent()
+        };
+        Border::new()
+            .margin(Thickness::xy(8.0, 0.0))
+            .corner_radius(4.0)
+            .background(fundo)
+            .content(botao)
+            .into()
+    }
+}
+
+/// Centralizada no terço superior do monitor onde está o cursor.
+fn posicao() -> Option<ScreenPoint> {
+    unsafe {
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor).ok()?;
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        GetMonitorInfoW(monitor, &mut info).ok().ok()?;
+        let (mut dpi, mut dpi_vertical) = (96, 96);
+        let _ = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut dpi_vertical);
+        let largura = (LARGURA * f64::from(dpi) / 96.0) as i32;
+        let area = info.rcWork;
+        Some(ScreenPoint::new(
+            area.left + (area.right - area.left - largura) / 2,
+            area.top + (area.bottom - area.top) / 4,
+        ))
+    }
+}
+
+/// Remove a moldura e o botão da barra de tarefas, e fecha a janela quando ela perde o foco.
+fn preparar_janela(janela: HWND) {
+    unsafe {
+        let mut area = RECT::default();
+        let _ = GetClientRect(janela, &mut area);
+        let moldura =
+            (WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX).0 as isize;
+        let estilo = GetWindowLongPtrW(janela, GWL_STYLE) & !moldura;
+        SetWindowLongPtrW(janela, GWL_STYLE, estilo);
+        let estendido = GetWindowLongPtrW(janela, GWL_EXSTYLE) | WS_EX_TOOLWINDOW.0 as isize;
+        SetWindowLongPtrW(janela, GWL_EXSTYLE, estendido);
+        let _ = SetWindowPos(
+            janela,
+            None,
+            0,
+            0,
+            area.right,
+            area.bottom,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+        let cantos = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            janela,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const cantos).cast(),
+            size_of_val(&cantos) as u32,
+        );
+        let _ = SetForegroundWindow(janela);
+        let _ = SetWindowSubclass(janela, Some(ao_perder_foco), 1, 0);
+    }
+}
+
+extern "system" fn ao_perder_foco(
+    janela: HWND,
+    mensagem: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    unsafe {
+        if mensagem == WM_ACTIVATE && (w.0 & 0xffff) as u32 == WA_INACTIVE {
+            let _ = PostMessageW(Some(janela), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        DefSubclassProc(janela, mensagem, w, l)
+    }
+}
