@@ -1,4 +1,4 @@
-use super::miniatura;
+use super::{logotipo, miniatura};
 use crate::catalogo::{self, Item};
 use crate::dados::{self, Usuario};
 use crate::{abrir, busca};
@@ -181,19 +181,33 @@ impl Component for BuscaRapida {
             }))
             .content(
                 StackPanel::new().children((
-                    Border::new().padding(12.0).height(ALTURA_CAMPO).content(
-                        TextBox::new()
-                            .element_ref(&self.campo)
-                            .height(40.0)
-                            .padding(Thickness::xy(12.0, 9.0))
-                            .placeholder_text("Abrir app, jogo ou atalho")
-                            .automation_name("Busca rápida")
-                            .text(&self.texto)
-                            .on_text_changed(
-                                context
-                                    .callback(|texto: Rc<str>| Mensagem::Texto(texto.to_string())),
-                            ),
-                    ),
+                    Grid::new()
+                        .columns([GridLength::Pixel(32.0), GridLength::STAR])
+                        .column_spacing(12.0)
+                        .height(ALTURA_CAMPO)
+                        // À esquerda, o mesmo recuo dos ícones da lista.
+                        .margin(Thickness::new(20.0, 0.0, 12.0, 0.0))
+                        .children((
+                            Image::new()
+                                .source_data(logotipo())
+                                .width(32.0)
+                                .height(32.0)
+                                .vertical_alignment(VerticalAlignment::Center),
+                            TextBox::new()
+                                .grid_column(1)
+                                .element_ref(&self.campo)
+                                .height(40.0)
+                                .vertical_alignment(VerticalAlignment::Center)
+                                .padding(Thickness::xy(12.0, 9.0))
+                                .placeholder_text("Abrir app, jogo ou atalho")
+                                .automation_name("Busca rápida")
+                                .text(&self.texto)
+                                .on_text_changed(
+                                    context.callback(|texto: Rc<str>| {
+                                        Mensagem::Texto(texto.to_string())
+                                    }),
+                                ),
+                        )),
                     StackPanel::new().children(lista),
                 )),
             )

@@ -29,6 +29,13 @@ pub struct Janela {
     pub maximizada: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Exibicao {
+    #[default]
+    Grade,
+    Lista,
+}
+
 /// Tudo o que pertence ao usuário; o catálogo, ao contrário, pode ser refeito a qualquer momento.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
@@ -36,6 +43,7 @@ pub struct Usuario {
     pub atalho: Atalho,
     pub fechar_ao_abrir: bool,
     pub ordem: Ordem,
+    pub exibicao: Exibicao,
     pub janela: Option<Janela>,
     pub favoritos: BTreeSet<String>,
     /// Itens de fora das lojas que o usuário marcou como jogo.
@@ -52,6 +60,7 @@ impl Default for Usuario {
             atalho: Atalho::default(),
             fechar_ao_abrir: true,
             ordem: Ordem::default(),
+            exibicao: Exibicao::default(),
             janela: None,
             favoritos: BTreeSet::new(),
             jogos: BTreeSet::new(),

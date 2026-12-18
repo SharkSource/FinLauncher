@@ -2,8 +2,9 @@
 
 Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3. Somente 64 bits.
 
-- **Biblioteca**: grade com Menu Iniciar, apps da Store, Steam, Xbox/Game Pass, Epic e GOG, além de
-  arquivos, pastas e endereços adicionados por você (botão *Adicionar* ou arrastar e soltar).
+- **Biblioteca**: grade ou lista com Menu Iniciar, apps da Store, Steam, Xbox/Game Pass, Epic e GOG,
+  além de arquivos, pastas e endereços adicionados por você (botão *Adicionar* ou arrastar e
+  soltar).
 - **Categorias**: cada item é classificado sozinho pelo programa que abre (Jogos, Internet,
   Desenvolvimento, Sistema…). Para mudar ou criar uma categoria, clique com o botão direito no item.
   A lista pode ser filtrada por categoria e origem e ordenada por nome ou uso.

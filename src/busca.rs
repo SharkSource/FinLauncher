@@ -57,7 +57,7 @@ fn pontuar(consulta: &str, nome: &str) -> Option<u32> {
 
 /// Índices dos itens que combinam, do melhor para o pior.
 ///
-/// Sem consulta, devolve só os já usados, com os mais frequentes primeiro.
+/// Sem consulta, devolve só os favoritos, com os mais usados primeiro.
 pub fn buscar<'a>(
     consulta: &str,
     itens: impl IntoIterator<Item = (usize, &'a Item, &'a str)>,
@@ -71,11 +71,10 @@ pub fn buscar<'a>(
         .filter_map(|(indice, item, nome)| {
             let usos = usuario.usos.get(&item.id).map_or(0, |uso| uso.vezes);
             let favorito = u32::from(usuario.favoritos.contains(&item.id));
-            let base = if consulta.is_empty() {
-                (usos > 0 || favorito > 0).then_some(0)?
-            } else {
-                pontuar(&consulta, nome)?
-            };
+            if consulta.is_empty() {
+                return (favorito > 0).then_some((usos, 0, indice));
+            }
+            let base = pontuar(&consulta, nome)?;
             // O uso desempata dentro de uma faixa, mas não supera uma combinação melhor.
             Some((base + usos.min(60) + favorito * 30, nome.len(), indice))
         })
@@ -133,6 +132,21 @@ mod testes {
     }
 
     #[test]
+    fn sem_consulta_so_os_favoritos() {
+        let mut usuario = Usuario::default();
+        for (id, vezes) in [("manual:usado", 900), ("manual:fav b", 3)] {
+            usuario.usos.insert(id.into(), Uso { vezes, ultimo: 1 });
+        }
+        usuario.favoritos = ["manual:fav a".into(), "manual:fav b".into()].into();
+        assert_eq!(
+            procurar("", &["Fav A", "Nunca", "Usado", "Fav B"], &usuario),
+            ["Fav B", "Fav A"]
+        );
+        usuario.favoritos.clear();
+        assert!(procurar("", &["Fav A", "Usado"], &usuario).is_empty());
+    }
+
+    #[test]
     fn uso_desempata_e_ocultos_somem() {
         let mut usuario = Usuario::default();
         usuario.usos.insert(
@@ -146,7 +160,6 @@ mod testes {
             procurar("paint", &["Paint A", "Paint B"], &usuario),
             ["Paint B", "Paint A"]
         );
-        assert_eq!(procurar("", &["Paint A", "Paint B"], &usuario), ["Paint B"]);
         usuario.ocultos.insert("manual:paint b".into());
         assert_eq!(
             procurar("paint", &["Paint A", "Paint B"], &usuario),

@@ -3,7 +3,7 @@ use super::ladrilho::{Acao, ESPACO, Entrada, Formato, Ladrilho, Linha};
 use crate::atalho::Atalho;
 use crate::catalogo::{self, Item, Origem};
 use crate::categoria::{self, Categoria};
-use crate::dados::{self, Janela, Usuario};
+use crate::dados::{self, Exibicao, Janela, Usuario};
 use crate::ordem::Ordem;
 use crate::{abrir, busca, inicializacao, residente, seletor};
 use std::cell::Cell;
@@ -148,6 +148,7 @@ pub enum Mensagem {
     Dialogo(ContentDialogResult),
     Atalho(Option<usize>),
     Ordem(Option<usize>),
+    AlternarExibicao,
     Origem(Option<Origem>),
     Categoria(Option<String>),
     IniciarComWindows(bool),
@@ -272,9 +273,9 @@ impl Component for Biblioteca {
                 }
             }
             Mensagem::Tamanho(tamanho) => {
-                let antes = self.colunas();
+                let antes = (self.colunas(), self.formato());
                 self.largura = tamanho.width;
-                if self.colunas() != antes {
+                if (self.colunas(), self.formato()) != antes {
                     self.recalcular();
                 }
             }
@@ -385,6 +386,15 @@ impl Component for Biblioteca {
                     self.recalcular();
                 }
             }
+            Mensagem::AlternarExibicao => {
+                self.usuario = dados::alterar(|usuario| {
+                    usuario.exibicao = match usuario.exibicao {
+                        Exibicao::Grade => Exibicao::Lista,
+                        Exibicao::Lista => Exibicao::Grade,
+                    };
+                });
+                self.recalcular();
+            }
             Mensagem::Origem(origem) => {
                 if origem != self.origem {
                     self.origem = origem;
@@ -455,6 +465,7 @@ impl Component for Biblioteca {
             .children((
                 TitleBar::new()
                     .title("FinLauncher")
+                    .icon(Icon::image_data(super::logotipo()))
                     .preferred_height(WindowTitleBarHeight::Tall)
                     .content(self.campo(context)),
                 Border::new()
@@ -605,8 +616,17 @@ impl Biblioteca {
         (self.largura - self.painel() - 2.0 * MARGEM).max(0.0)
     }
 
+    fn formato(&self) -> Formato {
+        match self.usuario.exibicao {
+            Exibicao::Grade => self.secao.formato(),
+            Exibicao::Lista => Formato::Lista {
+                compacta: self.largura < LARGURA_COMPACTA,
+            },
+        }
+    }
+
     fn colunas(&self) -> usize {
-        let ladrilho = self.secao.formato().largura() + ESPACO;
+        let ladrilho = self.formato().largura() + ESPACO;
         (((self.disponivel() + ESPACO) / ladrilho) as usize).max(1)
     }
 
@@ -695,6 +715,7 @@ impl Biblioteca {
                     .map(|&i| Ladrilho {
                         favorito: usuario.favoritos.contains(&self.itens[i].id),
                         jogo: categoria::e_jogo(&self.itens[i], usuario),
+                        categoria: categoria::vigente(&self.itens[i], usuario).to_owned(),
                         item: Rc::clone(&self.itens[i]),
                     })
                     .collect()
@@ -802,6 +823,11 @@ impl Biblioteca {
             .font_weight(FontWeight::SEMI_BOLD)
             .text_trimming(TextTrimming::CharacterEllipsis)
             .automation_heading_level(AutomationHeadingLevel::Level1);
+        // O botão mostra o modo para o qual ele muda.
+        let (glifo, exibir) = match self.usuario.exibicao {
+            Exibicao::Grade => ("\u{e8fd}", "Exibir em lista"),
+            Exibicao::Lista => ("\u{f0e2}", "Exibir em grade"),
+        };
         let acoes = StackPanel::new()
             .grid_column(1)
             .orientation(Orientation::Horizontal)
@@ -812,6 +838,13 @@ impl Biblioteca {
                     .width(16.0)
                     .height(16.0)
                     .is_active(self.varredura.is_some()),
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .automation_name(exibir)
+                    .is_enabled(self.secao != Secao::Ajustes)
+                    .on_click(context.message(Mensagem::AlternarExibicao))
+                    .content(FontIcon::new().glyph(glifo).font_size(16.0))
+                    .tooltip(exibir),
                 Button::new()
                     .style(ButtonStyle::Subtle)
                     .automation_name("Atualizar a lista")
@@ -956,7 +989,7 @@ impl Biblioteca {
         }
         let linhas = Rc::clone(&self.linhas);
         let categorias = Rc::clone(&self.opcoes);
-        let formato = self.secao.formato();
+        let formato = self.formato();
         let ao_agir = context.callback(Mensagem::Agir);
         let fonte = VirtualSource::new(
             self.revisao,

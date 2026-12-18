@@ -7,7 +7,12 @@ pub use biblioteca::executar as biblioteca;
 pub use busca_rapida::executar as busca_rapida;
 
 use std::path::Path;
-use windows_reactor::{FontIcon, Image, Stretch, View};
+use windows_reactor::{EncodedImage, FontIcon, Image, Stretch, View};
+
+/// Ícone do próprio aplicativo.
+fn logotipo() -> EncodedImage {
+    EncodedImage::from_static(include_bytes!("../../assets/finlauncher.png"))
+}
 
 /// Imagem do item ou, na falta dela, um símbolo genérico.
 fn miniatura(imagem: Option<&Path>, lado: f64, esticar: Stretch) -> View {
