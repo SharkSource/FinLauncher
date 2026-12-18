@@ -1,7 +1,7 @@
 use super::{logotipo, miniatura};
 use crate::catalogo::{self, Item};
 use crate::dados::{self, Usuario};
-use crate::{abrir, busca};
+use crate::{abrir, busca, comando};
 use std::rc::Rc;
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -50,6 +50,8 @@ struct BuscaRapida {
     chaves: Vec<String>,
     usuario: Usuario,
     texto: String,
+    /// O texto começa com `>`: em vez de buscar, executa.
+    comando: Option<String>,
     achados: Vec<usize>,
     selecionado: usize,
     erro: Option<String>,
@@ -80,6 +82,7 @@ impl Component for BuscaRapida {
             chaves: Vec::new(),
             usuario,
             texto: String::new(),
+            comando: None,
             achados: Vec::new(),
             selecionado: 0,
             erro: None,
@@ -136,7 +139,7 @@ impl Component for BuscaRapida {
         let recado = self.recado();
         let linhas = match recado {
             Some(_) => 1,
-            None => self.achados.len(),
+            None => self.achados.len() + usize::from(self.comando_pronto().is_some()),
         };
         let mut altura = ALTURA_CAMPO;
         if linhas > 0 {
@@ -168,12 +171,21 @@ impl Component for BuscaRapida {
                     .margin(Thickness::xy(20.0, 12.0))
                     .into(),
             ],
-            None => self
-                .achados
-                .iter()
-                .enumerate()
-                .map(|(i, &indice)| self.resultado(i, &self.itens[indice], context))
-                .collect(),
+            None => match self.comando_pronto() {
+                Some(comando) => vec![self.linha(
+                    0,
+                    FontIcon::new().glyph("\u{e756}").font_size(20.0).into(),
+                    comando,
+                    "Comando",
+                    context,
+                )],
+                None => self
+                    .achados
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &indice)| self.resultado(i, &self.itens[indice], context))
+                    .collect(),
+            },
         };
         let sender = context.sender();
         Border::new()
@@ -211,7 +223,7 @@ impl Component for BuscaRapida {
                                 .height(40.0)
                                 .vertical_alignment(VerticalAlignment::Center)
                                 .padding(Thickness::xy(12.0, 9.0))
-                                .placeholder_text("Abrir app, jogo ou atalho")
+                                .placeholder_text("Buscar, ou > para executar um comando")
                                 .automation_name("Busca rápida")
                                 .text(&self.texto)
                                 .on_text_changed(
@@ -237,7 +249,21 @@ impl BuscaRapida {
         self.procurar();
     }
 
+    /// O comando digitado, quando já há o que executar.
+    fn comando_pronto(&self) -> Option<&str> {
+        self.comando
+            .as_deref()
+            .filter(|comando| !comando.is_empty())
+    }
+
     fn procurar(&mut self) {
+        self.selecionado = 0;
+        self.erro = None;
+        self.comando = comando::extrair(&self.texto).map(str::to_owned);
+        if self.comando.is_some() {
+            self.achados.clear();
+            return;
+        }
         let candidatos = self
             .itens
             .iter()
@@ -245,24 +271,33 @@ impl BuscaRapida {
             .enumerate()
             .map(|(i, (item, chave))| (i, item, chave.as_str()));
         self.achados = busca::buscar(&self.texto, candidatos, &self.usuario, LIMITE);
-        self.selecionado = 0;
-        self.erro = None;
     }
 
     /// Texto que substitui a lista de resultados, quando há algo a dizer.
     fn recado(&self) -> Option<&str> {
         if self.erro.is_some() {
             self.erro.as_deref()
-        } else if self.texto.trim().is_empty() || !self.achados.is_empty() {
+        } else if self.texto.trim().is_empty() || self.comando.is_some() || !self.achados.is_empty()
+        {
             None
         } else if self.varredura.is_some() {
             Some("Procurando apps e jogos…")
         } else {
-            Some("Nenhum resultado.")
+            Some("Nenhum resultado. Para executar um comando, comece com >")
         }
     }
 
     fn abrir(&mut self, posicao: usize, administrador: bool, context: &ComponentContext<Self>) {
+        if let Some(comando) = self.comando_pronto() {
+            match comando::executar(comando, administrador) {
+                Ok(()) => {
+                    let _ = context.close_window();
+                }
+                Err(erro) if abrir::foi_cancelado(&erro) => {}
+                Err(erro) => self.erro = Some(erro.message()),
+            }
+            return;
+        }
         let Some(&indice) = self.achados.get(posicao) else {
             return;
         };
@@ -278,27 +313,40 @@ impl BuscaRapida {
     }
 
     fn resultado(&self, posicao: usize, item: &Item, context: &ViewContext<Self>) -> View {
+        let imagem = miniatura(item.imagem.as_deref(), 32.0, Stretch::UniformToFill);
+        let imagem = Border::new()
+            .corner_radius(if item.capa { 4.0 } else { 0.0 })
+            .content(imagem);
+        self.linha(
+            posicao,
+            imagem.into(),
+            &item.nome,
+            item.origem.rotulo(),
+            context,
+        )
+    }
+
+    fn linha(
+        &self,
+        posicao: usize,
+        imagem: View,
+        nome: &str,
+        rotulo: &str,
+        context: &ViewContext<Self>,
+    ) -> View {
         let linha = Grid::new()
             .columns([GridLength::Pixel(32.0), GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
             .children((
-                Border::new()
-                    .width(32.0)
-                    .height(32.0)
-                    .corner_radius(if item.capa { 4.0 } else { 0.0 })
-                    .content(miniatura(
-                        item.imagem.as_deref(),
-                        32.0,
-                        Stretch::UniformToFill,
-                    )),
+                Border::new().width(32.0).height(32.0).content(imagem),
                 TextBlock::new()
                     .grid_column(1)
-                    .text(&item.nome)
+                    .text(nome)
                     .vertical_alignment(VerticalAlignment::Center)
                     .text_trimming(TextTrimming::CharacterEllipsis),
                 TextBlock::new()
                     .grid_column(2)
-                    .text(item.origem.rotulo())
+                    .text(rotulo)
                     .font_size(12.0)
                     .opacity(0.6)
                     .vertical_alignment(VerticalAlignment::Center),
@@ -309,7 +357,7 @@ impl BuscaRapida {
             .horizontal_content_alignment(HorizontalAlignment::Stretch)
             .height(ALTURA_RESULTADO)
             .padding(Thickness::xy(12.0, 0.0))
-            .automation_name(&item.nome)
+            .automation_name(nome)
             .on_click(context.message(Mensagem::Escolher(posicao)))
             .content(linha);
         let mut camadas: Vec<View> = vec![botao.into()];

@@ -4,11 +4,13 @@
 compile_error!("o FinLauncher é distribuído somente em 64 bits");
 
 mod abrir;
+mod ambiente;
 mod atalho;
 mod busca;
 mod catalogo;
 mod categoria;
 mod com;
+mod comando;
 mod dados;
 mod imagens;
 mod inicializacao;
@@ -26,8 +28,14 @@ use residente::Tela;
 fn main() {
     let argumento = std::env::args().nth(1);
     match argumento.as_deref() {
-        Some("--ui=biblioteca") => ui::biblioteca(),
-        Some("--ui=busca") => ui::busca_rapida(),
+        Some("--ui=biblioteca") => {
+            ambiente::renovar();
+            ui::biblioteca();
+        }
+        Some("--ui=busca") => {
+            ambiente::renovar();
+            ui::busca_rapida();
+        }
         Some("--varrer") => diagnostico(),
         Some("--bandeja") => residente::executar(None),
         Some("--busca") => residente::executar(Some(Tela::Busca)),

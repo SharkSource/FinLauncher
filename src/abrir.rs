@@ -11,15 +11,19 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 /// atalhos.
 pub fn abrir(item: &Item, como_administrador: bool) -> Result<()> {
     executar(
-        if como_administrador {
-            w!("runas")
-        } else {
-            PCWSTR::null()
-        },
+        verbo(como_administrador),
         &item.alvo,
         &item.argumentos,
         &item.pasta,
     )
+}
+
+pub fn verbo(como_administrador: bool) -> PCWSTR {
+    if como_administrador {
+        w!("runas")
+    } else {
+        PCWSTR::null()
+    }
 }
 
 /// Mostra o arquivo selecionado no Explorer.
@@ -41,7 +45,7 @@ pub fn mostrar_no_explorer(item: &Item) -> Result<()> {
     }
 }
 
-fn executar(verbo: PCWSTR, alvo: &str, argumentos: &str, pasta: &str) -> Result<()> {
+pub fn executar(verbo: PCWSTR, alvo: &str, argumentos: &str, pasta: &str) -> Result<()> {
     let (alvo, argumentos, pasta) = (
         HSTRING::from(alvo),
         HSTRING::from(argumentos),
