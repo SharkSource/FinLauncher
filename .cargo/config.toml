@@ -1,2 +1,10 @@
 [build]
 target = "x86_64-pc-windows-msvc"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+    # Sem depender do VCRUNTIME140.dll, que nem todo Windows tem.
+    "-C", "target-feature=+crt-static",
+    # As DLLs importadas vêm só do System32, nunca da pasta do executável.
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+]

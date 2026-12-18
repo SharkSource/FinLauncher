@@ -6,6 +6,8 @@ use crate::ordem::Ordem;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fs, io};
@@ -102,15 +104,27 @@ fn arquivo_catalogo() -> PathBuf {
 }
 
 pub fn usuario() -> Usuario {
-    ler(&arquivo_usuario())
+    ler(&arquivo_usuario()).unwrap_or_default()
 }
 
 pub fn catalogo() -> Vec<Item> {
-    ler(&arquivo_catalogo())
+    ler(&arquivo_catalogo()).unwrap_or_default()
 }
 
 pub fn salvar_catalogo(itens: &[Item]) -> io::Result<()> {
-    gravar(&arquivo_catalogo(), &itens)
+    salvar_se_mudou(&arquivo_catalogo(), &serde_json::to_vec(itens)?)
+}
+
+/// Sem mudanças, só renova a data, que indica quando foi a última varredura.
+fn salvar_se_mudou(arquivo: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(arquivo).is_ok_and(|atual| atual == bytes) {
+        File::options()
+            .write(true)
+            .open(arquivo)?
+            .set_modified(SystemTime::now())
+    } else {
+        gravar(arquivo, bytes, false)
+    }
 }
 
 /// Há quanto tempo o catálogo foi gravado; `None` se ainda não existe.
@@ -125,34 +139,74 @@ pub fn idade_do_catalogo() -> Option<Duration> {
 /// são processos distintos e podem gravar ao mesmo tempo.
 pub fn alterar(mudanca: impl FnOnce(&mut Usuario)) -> Usuario {
     let _trava = Trava::obter();
-    let arquivo = arquivo_usuario();
-    let mut usuario = ler(&arquivo);
+    alterar_arquivo(&arquivo_usuario(), mudanca)
+}
+
+fn alterar_arquivo(arquivo: &Path, mudanca: impl FnOnce(&mut Usuario)) -> Usuario {
+    let lido = ler::<Usuario>(arquivo);
+    let mut usuario = lido.as_ref().cloned().unwrap_or_default();
     mudanca(&mut usuario);
-    if let Err(erro) = gravar(&arquivo, &usuario) {
+    let resultado = match lido {
+        Ok(antes) if antes == usuario => Ok(()),
+        Ok(_) => serde_json::to_vec(&usuario)
+            .map_err(io::Error::from)
+            .and_then(|bytes| gravar(arquivo, &bytes, true)),
+        // Gravar agora trocaria os dados que não foram lidos por um arquivo quase vazio.
+        Err(erro) => Err(erro),
+    };
+    if let Err(erro) = resultado {
         eprintln!("não foi possível gravar os dados do usuário: {erro}");
     }
     usuario
 }
 
-fn ler<T: Default + DeserializeOwned>(arquivo: &Path) -> T {
-    let Ok(bytes) = fs::read(arquivo) else {
-        return T::default();
+/// Um arquivo ausente vale o padrão; um que existe mas não pôde ser lido é erro.
+fn ler<T: Default + DeserializeOwned>(arquivo: &Path) -> io::Result<T> {
+    let bytes = match ler_com_paciencia(arquivo) {
+        Ok(bytes) => bytes,
+        Err(erro) if erro.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(erro) => return Err(erro),
     };
-    serde_json::from_slice(&bytes).unwrap_or_else(|erro| {
-        // Preserva o original em vez de sobrescrevê-lo na próxima gravação.
-        eprintln!("{} ilegível: {erro}", arquivo.display());
-        let _ = fs::rename(arquivo, arquivo.with_extension("json.corrompido"));
-        T::default()
-    })
+    match serde_json::from_slice(&bytes) {
+        Ok(valor) => Ok(valor),
+        Err(erro) => {
+            // Preserva o original em vez de sobrescrevê-lo na próxima gravação.
+            eprintln!("{} ilegível: {erro}", arquivo.display());
+            fs::rename(arquivo, arquivo.with_extension("json.corrompido"))?;
+            Ok(T::default())
+        }
+    }
 }
 
-fn gravar<T: Serialize>(arquivo: &Path, valor: &T) -> io::Result<()> {
+/// Antivírus e programas de backup prendem o arquivo por alguns milissegundos.
+fn ler_com_paciencia(arquivo: &Path) -> io::Result<Vec<u8>> {
+    for _ in 0..10 {
+        match fs::read(arquivo) {
+            Err(erro) if erro.kind() != io::ErrorKind::NotFound => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            resultado => return resultado,
+        }
+    }
+    fs::read(arquivo)
+}
+
+/// Grava ao lado e renomeia. `duravel` espera o disco, para resistir a uma queda de energia.
+fn gravar(arquivo: &Path, bytes: &[u8], duravel: bool) -> io::Result<()> {
     if let Some(pasta) = arquivo.parent() {
         fs::create_dir_all(pasta)?;
     }
     let temporario = arquivo.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&temporario, serde_json::to_vec(valor)?)?;
-    fs::rename(temporario, arquivo)
+    let resultado = File::create(&temporario)
+        .and_then(|mut destino| {
+            destino.write_all(bytes)?;
+            if duravel { destino.sync_all() } else { Ok(()) }
+        })
+        .and_then(|()| fs::rename(&temporario, arquivo));
+    if resultado.is_err() {
+        let _ = fs::remove_file(&temporario);
+    }
+    resultado
 }
 
 struct Trava(Option<HANDLE>);
@@ -184,19 +238,75 @@ impl Drop for Trava {
 mod testes {
     use super::*;
 
+    fn pasta_de_teste(nome: &str) -> PathBuf {
+        let pasta = std::env::temp_dir().join(format!("finlauncher-{nome}-{}", std::process::id()));
+        fs::create_dir_all(&pasta).unwrap();
+        pasta
+    }
+
+    #[test]
+    fn arquivo_ocupado_nao_perde_os_dados() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let pasta = pasta_de_teste("ocupado");
+        let arquivo = pasta.join("usuario.json");
+        alterar_arquivo(&arquivo, |usuario| {
+            usuario.favoritos.insert("a".into());
+        });
+        let original = fs::read(&arquivo).unwrap();
+        // Outro programa com o arquivo aberto, sem compartilhar a leitura.
+        let preso = File::options()
+            .read(true)
+            .share_mode(0x2 | 0x4)
+            .open(&arquivo)
+            .unwrap();
+        alterar_arquivo(&arquivo, |usuario| usuario.fechar_ao_abrir = false);
+        drop(preso);
+        let depois = fs::read(&arquivo).unwrap();
+        fs::remove_dir_all(&pasta).unwrap();
+        assert_eq!(depois, original);
+    }
+
+    #[test]
+    fn sem_mudanca_nao_regrava() {
+        let pasta = pasta_de_teste("igual");
+        let antigo = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let envelhecer = |arquivo: &Path| {
+            let arquivo = File::options().write(true).open(arquivo).unwrap();
+            arquivo.set_modified(antigo).unwrap();
+        };
+        let data = |arquivo: &Path| fs::metadata(arquivo).unwrap().modified().unwrap();
+
+        let usuario = pasta.join("usuario.json");
+        alterar_arquivo(&usuario, |usuario| usuario.registrar_uso("a"));
+        envelhecer(&usuario);
+        alterar_arquivo(&usuario, |_| {});
+        let intacto = data(&usuario);
+
+        // O catálogo igual não é regravado, mas a data diz que ele foi conferido.
+        let catalogo = pasta.join("catalogo.json");
+        salvar_se_mudou(&catalogo, b"[]").unwrap();
+        envelhecer(&catalogo);
+        salvar_se_mudou(&catalogo, b"[]").unwrap();
+        let (renovado, conteudo) = (data(&catalogo), fs::read(&catalogo).unwrap());
+        fs::remove_dir_all(&pasta).unwrap();
+
+        assert_eq!(intacto, antigo);
+        assert!(renovado > antigo);
+        assert_eq!(conteudo, b"[]");
+    }
+
     #[test]
     fn arquivo_corrompido_e_preservado() {
-        let pasta = std::env::temp_dir().join(format!("finlauncher-dados-{}", std::process::id()));
-        fs::create_dir_all(&pasta).unwrap();
+        let pasta = pasta_de_teste("dados");
         let arquivo = pasta.join("usuario.json");
         fs::write(&arquivo, b"{quebrado").unwrap();
-        let lido: Usuario = ler(&arquivo);
+        let lido: Usuario = ler(&arquivo).unwrap();
         let preservado = fs::read(pasta.join("usuario.json.corrompido"));
         let ida_e_volta = {
             let mut usuario = Usuario::default();
             usuario.registrar_uso("a");
-            gravar(&arquivo, &usuario).unwrap();
-            (ler::<Usuario>(&arquivo), usuario)
+            gravar(&arquivo, &serde_json::to_vec(&usuario).unwrap(), true).unwrap();
+            (ler::<Usuario>(&arquivo).unwrap(), usuario)
         };
         fs::remove_dir_all(&pasta).unwrap();
         assert_eq!(lido, Usuario::default());

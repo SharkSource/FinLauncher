@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
 use windows::core::HSTRING;
 
@@ -57,8 +57,12 @@ fn ler_raiz(bytes: &[u8]) -> Option<PathBuf> {
         .take_while(|&c| c != 0)
         .collect();
     let caminho = String::from_utf16(&unidades).ok()?;
-    let caminho = caminho.trim_start_matches('\\');
-    (!caminho.is_empty()).then(|| caminho.into())
+    let caminho = PathBuf::from(caminho.trim_start_matches('\\'));
+    // Precisa continuar dentro da unidade: nada de `..`, outra unidade ou servidor.
+    let interno = caminho
+        .components()
+        .all(|parte| matches!(parte, Component::Normal(_)));
+    (interno && !caminho.as_os_str().is_empty()).then_some(caminho)
 }
 
 fn ler_identidade(xml: &str) -> Option<String> {
@@ -81,6 +85,11 @@ mod testes {
         let mut bytes = b"RGBX\x01\0\0\0".to_vec();
         bytes.extend("XboxGames\0lixo".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(ler_raiz(&bytes), Some("XboxGames".into()));
+        for fora in ["//servidor/jogos", "..\\x", "D:\\x", ""] {
+            let mut bytes = b"RGBX\x01\0\0\0".to_vec();
+            bytes.extend(fora.encode_utf16().flat_map(u16::to_le_bytes));
+            assert_eq!(ler_raiz(&bytes), None, "{fora}");
+        }
         assert_eq!(ler_raiz(b"RGBX"), None);
         assert_eq!(ler_raiz(b"outra coisa"), None);
     }

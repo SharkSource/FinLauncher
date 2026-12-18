@@ -26,12 +26,17 @@ pub fn abrir(item: &Item, como_administrador: bool) -> Result<()> {
 pub fn mostrar_no_explorer(item: &Item) -> Result<()> {
     match item.caminho() {
         // Aspas não podem existir em nomes de arquivo do Windows.
-        Some(caminho) => executar(
-            w!("open"),
-            "explorer.exe",
-            &format!("/select,\"{}\"", caminho.display()),
-            "",
-        ),
+        Some(caminho) => {
+            // Pelo nome só, o Shell poderia achar outro "explorer.exe" antes do verdadeiro.
+            let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+            let explorer = std::path::Path::new(&windows).join("explorer.exe");
+            executar(
+                w!("open"),
+                &explorer.to_string_lossy(),
+                &format!("/select,\"{}\"", caminho.display()),
+                "",
+            )
+        }
         None => Ok(()),
     }
 }

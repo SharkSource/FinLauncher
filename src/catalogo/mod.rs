@@ -11,7 +11,8 @@ use crate::categoria::{self, Categoria};
 use crate::{busca, com, dados, imagens};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub enum Origem {
@@ -125,6 +126,18 @@ impl Item {
     }
 }
 
+/// Caminho absoluto em uma unidade deste computador.
+///
+/// Os arquivos das lojas podem ser alterados por outras contas. Só tocar em um `\\servidor\...`
+/// plantado ali já enviaria as credenciais do usuário pela rede.
+fn e_local(caminho: &Path) -> bool {
+    let mut partes = caminho.components();
+    matches!(
+        partes.next(),
+        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    ) && partes.next() == Some(Component::RootDir)
+}
+
 /// Varre todas as fontes, grava o cache e devolve o catálogo em ordem alfabética.
 ///
 /// `refazer_imagens` descarta as miniaturas existentes.
@@ -153,6 +166,9 @@ fn varrer_na_thread(manuais: Vec<Item>, refazer_imagens: bool) -> Vec<Item> {
         item.categoria = categoria::classificar(&item.nome, &item.alvo, &destino, &argumentos);
         item
     }));
+    if refazer_imagens {
+        imagens.limpar(Duration::from_secs(10 * 60));
+    }
     let itens = unificar(itens);
     if let Err(erro) = dados::salvar_catalogo(&itens) {
         eprintln!("não foi possível gravar o catálogo: {erro}");
@@ -182,6 +198,25 @@ fn unificar(itens: Vec<Item>) -> Vec<Item> {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    #[test]
+    fn recusa_caminhos_de_rede_e_relativos() {
+        for local in [r"C:\Jogos\a.exe", "d:/jogos", r"\\?\C:\x"] {
+            assert!(e_local(Path::new(local)), "{local}");
+        }
+        for outro in [
+            r"\\servidor\pasta\a.exe",
+            "//servidor/pasta",
+            r"\\?\UNC\servidor\pasta",
+            r"\\.\pipe\x",
+            r"C:a.exe",
+            r"\x",
+            "x",
+            "",
+        ] {
+            assert!(!e_local(Path::new(outro)), "{outro}");
+        }
+    }
 
     #[test]
     fn jogo_da_loja_substitui_o_atalho_do_menu() {

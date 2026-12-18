@@ -37,7 +37,6 @@ const WM_ABRIR: u32 = WM_APP + 2;
 const WM_RECARREGAR_ATALHO: u32 = WM_APP + 3;
 const ID_ATALHO: i32 = 1;
 const ID_ICONE: u32 = 1;
-const QUALQUER_PROCESSO: u32 = u32::MAX;
 
 const MENU_BIBLIOTECA: i32 = 1;
 const MENU_BUSCA: i32 = 2;
@@ -62,7 +61,9 @@ pub fn executar(tela: Option<Tela>) {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let (Some(tela), Some(janela)) = (tela, localizar()) {
                 // Cede ao residente o direito de trazer a janela para a frente.
-                let _ = AllowSetForegroundWindow(QUALQUER_PROCESSO);
+                let mut dono = 0;
+                GetWindowThreadProcessId(janela, Some(&mut dono));
+                let _ = AllowSetForegroundWindow(dono);
                 let _ = PostMessageW(Some(janela), WM_ABRIR, WPARAM(tela as usize), LPARAM(0));
             }
             return;

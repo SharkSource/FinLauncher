@@ -1,4 +1,4 @@
-use super::{Item, Origem};
+use super::{Item, Origem, e_local};
 use crate::imagens::Gerador;
 use serde::Deserialize;
 use std::fs;
@@ -35,7 +35,9 @@ pub fn varrer(imagens: &mut Gerador) -> Vec<Item> {
         .filter(|caminho| caminho.extension().is_some_and(|e| e == "item"))
         .filter_map(|caminho| ler(&fs::read_to_string(caminho).ok()?))
         .map(|(mut item, executavel)| {
-            item.imagem = imagens.icone_de_caminho(&item.id, &executavel);
+            if e_local(&executavel) {
+                item.imagem = imagens.icone_de_caminho(&item.id, &executavel);
+            }
             item
         })
         .collect()

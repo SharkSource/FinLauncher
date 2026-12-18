@@ -1,8 +1,10 @@
 //! Miniaturas em disco. A interface só decodifica imagens já no tamanho de exibição,
 //! o que mantém a memória baixa mesmo com capas originais de 600x900.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, SIZE};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HPALETTE};
 use windows::Win32::Graphics::Imaging::{
@@ -27,6 +29,7 @@ pub struct Gerador {
     pasta: PathBuf,
     refazer: bool,
     fabrica: Option<IWICImagingFactory>,
+    usadas: HashSet<PathBuf>,
 }
 
 impl Gerador {
@@ -36,6 +39,7 @@ impl Gerador {
             pasta,
             refazer,
             fabrica: None,
+            usadas: HashSet::new(),
         }
     }
 
@@ -76,12 +80,34 @@ impl Gerador {
         })
     }
 
+    /// Apaga as miniaturas de itens que não existem mais.
+    ///
+    /// As mais novas que `carencia` ficam: outra janela pode estar varrendo ao mesmo tempo.
+    pub fn limpar(&self, carencia: Duration) {
+        for arquivo in fs::read_dir(&self.pasta).into_iter().flatten().flatten() {
+            let caminho = arquivo.path();
+            let nome = arquivo.file_name();
+            let nome = nome.to_string_lossy();
+            let nossa = nome.len() > 16
+                && nome.bytes().take(16).all(|b| b.is_ascii_hexdigit())
+                && (nome.ends_with(".png") || nome.ends_with(".tmp"));
+            let antiga = arquivo
+                .metadata()
+                .and_then(|dados| dados.modified())
+                .is_ok_and(|data| data.elapsed().is_ok_and(|idade| idade >= carencia));
+            if nossa && antiga && !self.usadas.contains(&caminho) {
+                let _ = fs::remove_file(caminho);
+            }
+        }
+    }
+
     fn em_cache(
         &mut self,
         id: &str,
         gerar: impl FnOnce(&IWICImagingFactory, &Path) -> Result<()>,
     ) -> Option<PathBuf> {
         let destino = self.pasta.join(format!("{:016x}.png", fnv1a(id)));
+        self.usadas.insert(destino.clone());
         if !self.refazer && destino.is_file() {
             return Some(destino);
         }
@@ -233,11 +259,27 @@ mod testes {
             .map(|png| dimensoes(&png));
         let invalida = gerador.capa("c", &windows.join("explorer.exe"));
         let sobras = fs::read_dir(&pasta).unwrap().count();
+        let nomes = [
+            "0123456789abcdef.png",
+            "0123456789abcdef.9.tmp",
+            "alheio.png",
+        ];
+        for nome in nomes {
+            fs::write(pasta.join(nome), b"x").unwrap();
+        }
+        gerador.limpar(Duration::from_secs(60));
+        let na_carencia = fs::read_dir(&pasta).unwrap().count();
+        gerador.limpar(Duration::ZERO);
+        let depois = fs::read_dir(&pasta).unwrap().count();
+        let alheio = pasta.join("alheio.png").is_file();
         fs::remove_dir_all(&pasta).unwrap();
 
         assert_eq!(icone.unwrap().0, (112, 112));
         assert_eq!(capa, Some(CAPA));
         assert_eq!(invalida, None);
         assert_eq!(sobras, 2, "arquivos temporários devem ser removidos");
+        assert_eq!(na_carencia, 5);
+        assert_eq!(depois, 3, "só as miniaturas sem dono saem");
+        assert!(alheio);
     }
 }

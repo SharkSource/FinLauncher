@@ -1,5 +1,5 @@
 use super::vdf::Valor;
-use super::{Item, Origem};
+use super::{Item, Origem, e_local};
 use crate::imagens::Gerador;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -60,6 +60,7 @@ fn bibliotecas(raiz: &Path) -> Vec<PathBuf> {
     {
         for (_, pasta) in lista.campos() {
             if let Some(caminho) = pasta.texto("path").map(PathBuf::from)
+                && e_local(&caminho)
                 && !pastas.iter().any(|outra| mesma_pasta(outra, &caminho))
             {
                 pastas.push(caminho);

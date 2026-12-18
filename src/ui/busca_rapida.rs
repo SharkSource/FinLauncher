@@ -115,7 +115,19 @@ impl Component for BuscaRapida {
             }
             Mensagem::Varrido(itens) => {
                 self.varredura = None;
-                self.receber(itens);
+                if itens != self.itens {
+                    // Quem já estava escolhendo não pode abrir outro item por engano.
+                    let escolhido = self
+                        .achados
+                        .get(self.selecionado)
+                        .map(|&indice| self.itens[indice].id.clone());
+                    self.receber(itens);
+                    self.selecionado = self
+                        .achados
+                        .iter()
+                        .position(|&indice| Some(&self.itens[indice].id) == escolhido.as_ref())
+                        .unwrap_or(0);
+                }
             }
         }
     }
