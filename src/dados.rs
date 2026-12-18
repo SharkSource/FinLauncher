@@ -127,9 +127,28 @@ fn salvar_se_mudou(arquivo: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Há quanto tempo o catálogo foi gravado; `None` se ainda não existe.
+pub fn lista_de_arquivos(disco: char) -> PathBuf {
+    pasta().join(format!("arquivos-{disco}.txt"))
+}
+
+pub fn salvar_lista_de_arquivos(disco: char, lista: &str) -> io::Result<()> {
+    salvar_se_mudou(&lista_de_arquivos(disco), lista.as_bytes())
+}
+
+/// Aberto sem compartilhamento por quem estiver listando os discos.
+pub fn trava_dos_arquivos() -> PathBuf {
+    let pasta = pasta();
+    let _ = fs::create_dir_all(&pasta);
+    pasta.join("arquivos.trava")
+}
+
 pub fn idade_do_catalogo() -> Option<Duration> {
-    fs::metadata(arquivo_catalogo())
+    idade(&arquivo_catalogo())
+}
+
+/// Há quanto tempo o arquivo foi gravado; `None` se ainda não existe.
+pub fn idade(arquivo: &Path) -> Option<Duration> {
+    fs::metadata(arquivo)
         .and_then(|dados| dados.modified())
         .ok()
         .map(|data| data.elapsed().unwrap_or_default())

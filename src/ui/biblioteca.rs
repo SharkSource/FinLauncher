@@ -538,7 +538,9 @@ impl Biblioteca {
                 }
             }
             Acao::MostrarNoExplorer => {
-                if let Err(erro) = abrir::mostrar_no_explorer(&item) {
+                if let Some(caminho) = item.caminho()
+                    && let Err(erro) = abrir::mostrar_no_explorer(caminho)
+                {
                     self.aviso = Some(erro.message());
                 }
                 return;

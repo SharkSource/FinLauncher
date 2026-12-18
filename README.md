@@ -4,7 +4,7 @@
 
 <h1 align="center">FinLauncher</h1>
 
-Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3. Somente 64 bits.
+Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3, em 64 e 32 bits.
 
 - **Biblioteca**: grade ou lista com Menu Iniciar, apps da Store, Steam, Xbox/Game Pass, Epic e GOG,
   além de arquivos, pastas e endereços adicionados por você (botão *Adicionar* ou arrastar e
@@ -16,6 +16,9 @@ Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3. Somente
   rápida.
 - **Busca rápida**: `Ctrl + Alt + Espaço` em qualquer lugar. `Enter` abre, `Ctrl + Enter` abre como
   administrador, `Esc` fecha. O atalho pode ser trocado nos ajustes.
+- **Arquivos**: a busca rápida também encontra arquivos e pastas pelo nome, em todos os discos do
+  computador, inclusive os removíveis. `Enter` abre e `Ctrl + Enter` mostra no Explorador. Ficam de fora os itens ocultos, as
+  pastas do Windows e de programas e as geradas por ferramentas, como `node_modules`.
 - **Comandos**: na busca rápida, comece com `/`, como em `/ipconfig` ou `/%APPDATA%`. Programas com
   janela, pastas e endereços abrem direto; o resto roda no PowerShell, em um terminal que continua
   aberto. O que você digita não é gravado.
@@ -42,13 +45,21 @@ mais novo, que também precisa estar instalado na máquina de quem usa.
 ```sh
 cargo build --release   # target/x86_64-pc-windows-msvc/release/finlauncher.exe
 cargo test
+
+# 32 bits: target/i686-pc-windows-msvc/release/finlauncher.exe
+rustup target add i686-pc-windows-msvc
+cargo build --release --target i686-pc-windows-msvc
 ```
+
+A versão de 32 bits é para o Windows de 32 bits e usa o Windows App Runtime x86. No Windows de 64
+bits, use a de 64.
 
 | Argumento | Efeito |
 | --- | --- |
 | (nenhum) | Inicia o residente, se preciso, e abre a biblioteca |
 | `--busca` | Inicia o residente, se preciso, e abre a busca rápida |
 | `--bandeja` | Só o residente |
+| `--arquivos` | Atualiza as listas de arquivos; com um texto em seguida, pesquisa nelas |
 | `--varrer` | Lista na saída padrão o que foi encontrado (use com `\| more`) |
 
 Os dados ficam em `%LOCALAPPDATA%\FinLauncher`; a variável `FINLAUNCHER_DADOS` aponta outra pasta, útil em

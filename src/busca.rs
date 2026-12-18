@@ -24,27 +24,38 @@ pub fn normalizar(texto: &str) -> String {
         .collect()
 }
 
-/// Pontos da combinação entre textos já normalizados; `None` quando não combinam.
-fn pontuar(consulta: &str, nome: &str) -> Option<u32> {
+/// Pontos quando a consulta aparece inteira no nome, ambos já normalizados.
+pub fn pontuar_trecho(consulta: &str, nome: &str) -> Option<u32> {
     if nome == consulta {
         return Some(1000);
     }
     if nome.starts_with(consulta) {
         return Some(800);
     }
-    let palavras = || {
-        nome.split(|c: char| !c.is_alphanumeric())
-            .filter(|p| !p.is_empty())
-    };
-    if palavras().any(|palavra| palavra.starts_with(consulta)) {
-        return Some(600);
+    if !nome.contains(consulta) {
+        return None;
     }
-    let iniciais: String = palavras().filter_map(|p| p.chars().next()).collect();
+    let inicia_palavra = palavras(nome).any(|palavra| palavra.starts_with(consulta));
+    Some(if inicia_palavra { 600 } else { 400 })
+}
+
+fn palavras(nome: &str) -> impl Iterator<Item = &str> {
+    nome.split(|c: char| !c.is_alphanumeric())
+        .filter(|palavra| !palavra.is_empty())
+}
+
+/// Como `pontuar_trecho`, mas também aceita as iniciais ("vsc") e letras salteadas.
+fn pontuar(consulta: &str, nome: &str) -> Option<u32> {
+    let trecho = pontuar_trecho(consulta, nome);
+    if trecho.is_some_and(|pontos| pontos > 500) {
+        return trecho;
+    }
+    let iniciais: String = palavras(nome).filter_map(|p| p.chars().next()).collect();
     if iniciais.starts_with(consulta) {
         return Some(500);
     }
-    if nome.contains(consulta) {
-        return Some(400);
+    if trecho.is_some() {
+        return trecho;
     }
     let mut letras = nome.chars();
     let subsequencia = consulta.chars().count() > 2

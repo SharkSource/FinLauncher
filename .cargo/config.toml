@@ -1,7 +1,8 @@
 [build]
 target = "x86_64-pc-windows-msvc"
 
-[target.x86_64-pc-windows-msvc]
+# Vale para 64 e 32 bits.
+[target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = [
     # Sem depender do VCRUNTIME140.dll, que nem todo Windows tem.
     "-C", "target-feature=+crt-static",

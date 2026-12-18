@@ -294,7 +294,7 @@ fn mostrar_icone(janela: HWND) {
     icone.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     icone.uCallbackMessage = WM_BANDEJA;
     icone.hIcon = icone_do_executavel();
-    copiar(&mut icone.szTip, "FinLauncher");
+    icone.szTip = em_utf16("FinLauncher");
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &icone);
         icone.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -306,12 +306,12 @@ fn avisar_atalho_ocupado(janela: HWND) {
     let mut icone = dados_do_icone(janela);
     icone.uFlags = NIF_INFO;
     icone.dwInfoFlags = NIIF_WARNING;
-    copiar(&mut icone.szInfoTitle, "Atalho indisponível");
+    icone.szInfoTitle = em_utf16("Atalho indisponível");
     let texto = format!(
         "{} já está em uso por outro programa. Escolha outro nos ajustes do FinLauncher.",
         dados::usuario().atalho.rotulo()
     );
-    copiar(&mut icone.szInfo, &texto);
+    icone.szInfo = em_utf16(&texto);
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &icone);
     }
@@ -328,9 +328,12 @@ pub fn icone_do_executavel() -> HICON {
     }
 }
 
-fn copiar(destino: &mut [u16], texto: &str) {
-    let limite = destino.len() - 1;
-    for (destino, letra) in destino[..limite].iter_mut().zip(texto.encode_utf16()) {
+/// Texto terminado em zero, cortado se não couber. Devolve uma cópia porque, em 32 bits, os campos
+/// de `NOTIFYICONDATAW` não são alinhados e não podem ser emprestados.
+fn em_utf16<const N: usize>(texto: &str) -> [u16; N] {
+    let mut destino = [0; N];
+    for (destino, letra) in destino[..N - 1].iter_mut().zip(texto.encode_utf16()) {
         *destino = letra;
     }
+    destino
 }

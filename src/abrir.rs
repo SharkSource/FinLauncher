@@ -1,4 +1,5 @@
 use crate::catalogo::Item;
+use std::path::Path;
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
@@ -27,22 +28,16 @@ pub fn verbo(como_administrador: bool) -> PCWSTR {
 }
 
 /// Mostra o arquivo selecionado no Explorer.
-pub fn mostrar_no_explorer(item: &Item) -> Result<()> {
-    match item.caminho() {
+pub fn mostrar_no_explorer(caminho: &Path) -> Result<()> {
+    // Pelo nome só, o Shell poderia achar outro "explorer.exe" antes do verdadeiro.
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    executar(
+        w!("open"),
+        &Path::new(&windows).join("explorer.exe").to_string_lossy(),
         // Aspas não podem existir em nomes de arquivo do Windows.
-        Some(caminho) => {
-            // Pelo nome só, o Shell poderia achar outro "explorer.exe" antes do verdadeiro.
-            let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-            let explorer = std::path::Path::new(&windows).join("explorer.exe");
-            executar(
-                w!("open"),
-                &explorer.to_string_lossy(),
-                &format!("/select,\"{}\"", caminho.display()),
-                "",
-            )
-        }
-        None => Ok(()),
-    }
+        &format!("/select,\"{}\"", caminho.display()),
+        "",
+    )
 }
 
 pub fn executar(verbo: PCWSTR, alvo: &str, argumentos: &str, pasta: &str) -> Result<()> {
