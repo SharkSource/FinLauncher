@@ -1,4 +1,8 @@
-# FinLauncher
+<p align="center">
+  <img src="assets/logo.png" width="128" alt="Logo do FinLauncher: uma barbatana de tubarão">
+</p>
+
+<h1 align="center">FinLauncher</h1>
 
 Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3. Somente 64 bits.
 
