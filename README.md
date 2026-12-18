@@ -62,3 +62,8 @@ testes.
 - `src/dados.rs`: preferências e cache
 - `src/ui/`: telas em [`windows-reactor`](https://crates.io/crates/windows-reactor) (preview da
   Microsoft: a API pode mudar entre versões)
+
+## Licença
+
+[PolyForm Noncommercial 1.0.0](LICENSE.md): uso, modificação e distribuição livres para fins não
+comerciais. O uso comercial depende de autorização do autor.
