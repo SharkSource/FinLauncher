@@ -1,0 +1,30 @@
+name: Verificar
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verificar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  testes:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        alvo: [x86_64-pc-windows-msvc, i686-pc-windows-msvc]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup target add ${{ matrix.alvo }}
+      - run: cargo fmt --check
+      - run: cargo test --locked --target ${{ matrix.alvo }}
+      - run: cargo clippy --locked --all-targets --target ${{ matrix.alvo }} -- -D warnings
