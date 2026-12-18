@@ -1,7 +1,8 @@
-//! Persistência em `%LOCALAPPDATA%\Lancher`.
+//! Persistência em `%LOCALAPPDATA%\FinLauncher`.
 
 use crate::atalho::Atalho;
 use crate::catalogo::Item;
+use crate::ordem::Ordem;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,7 @@ pub struct Janela {
 pub struct Usuario {
     pub atalho: Atalho,
     pub fechar_ao_abrir: bool,
+    pub ordem: Ordem,
     pub janela: Option<Janela>,
     pub favoritos: BTreeSet<String>,
     /// Itens de fora das lojas que o usuário marcou como jogo.
@@ -49,6 +51,7 @@ impl Default for Usuario {
         Self {
             atalho: Atalho::default(),
             fechar_ao_abrir: true,
+            ordem: Ordem::default(),
             janela: None,
             favoritos: BTreeSet::new(),
             jogos: BTreeSet::new(),
@@ -71,10 +74,10 @@ impl Usuario {
 }
 
 fn pasta() -> PathBuf {
-    std::env::var_os("LANCHER_DADOS")
+    std::env::var_os("FINLAUNCHER_DADOS")
         .map(PathBuf::from)
-        .or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Lancher")))
-        .unwrap_or_else(|| std::env::temp_dir().join("Lancher"))
+        .or_else(|| Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("FinLauncher")))
+        .unwrap_or_else(|| std::env::temp_dir().join("FinLauncher"))
 }
 
 pub fn pasta_imagens() -> PathBuf {
@@ -148,7 +151,7 @@ struct Trava(Option<HANDLE>);
 impl Trava {
     fn obter() -> Self {
         unsafe {
-            let mutex = CreateMutexW(None, false, w!(r"Local\Lancher.Dados")).ok();
+            let mutex = CreateMutexW(None, false, w!(r"Local\FinLauncher.Dados")).ok();
             if let Some(mutex) = mutex {
                 WaitForSingleObject(mutex, 2000);
             }
@@ -174,7 +177,7 @@ mod testes {
 
     #[test]
     fn arquivo_corrompido_e_preservado() {
-        let pasta = std::env::temp_dir().join(format!("lancher-dados-{}", std::process::id()));
+        let pasta = std::env::temp_dir().join(format!("finlauncher-dados-{}", std::process::id()));
         fs::create_dir_all(&pasta).unwrap();
         let arquivo = pasta.join("usuario.json");
         fs::write(&arquivo, b"{quebrado").unwrap();

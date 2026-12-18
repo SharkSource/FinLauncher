@@ -47,7 +47,6 @@ impl Formato {
 pub struct Ladrilho {
     pub item: Rc<Item>,
     pub favorito: bool,
-    /// Marcado como jogo pelo usuário.
     pub jogo: bool,
 }
 
@@ -194,14 +193,14 @@ fn menu(
         .map(|(i, nome)| MenuItem::item(format!("categoria:{i}"), nome.as_str()))
         .collect();
     if !submenu.is_empty() {
-        submenu.push(MenuItem::item("sem-categoria", "Nenhuma"));
         submenu.push(MenuItem::separator("s2"));
+        submenu.push(MenuItem::item("sem-categoria", "Automática"));
     }
     submenu.push(MenuItem::item("nova-categoria", "Nova categoria…"));
     opcoes.push(MenuItem::submenu("categorias", "Categoria", submenu));
     opcoes.push(MenuItem::separator("s3"));
     opcoes.push(if item.origem == Origem::Manual {
-        MenuItem::item("remover", "Remover do Lancher")
+        MenuItem::item("remover", "Remover do FinLauncher")
     } else {
         MenuItem::item("ocultar", "Ocultar")
     });

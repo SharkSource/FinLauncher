@@ -1,12 +1,15 @@
 use super::{Item, Origem};
+use crate::categoria;
 use crate::imagens::Gerador;
 use std::collections::HashSet;
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Storage::EnhancedStorage::{PKEY_Link_Arguments, PKEY_Link_TargetParsingPath};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName, SIGDN,
+    BHID_EnumItems, IEnumShellItems, IShellItem, IShellItem2, SHCreateItemFromParsingName, SIGDN,
     SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
 };
-use windows::core::{Result, w};
+use windows::core::{HSTRING, Interface, PWSTR, Result, w};
 
 /// Lista a pasta virtual `AppsFolder`: programas clássicos e apps da Store em um só lugar.
 pub fn varrer(imagens: &mut Gerador, jogos_xbox: &HashSet<String>) -> Vec<Item> {
@@ -26,6 +29,11 @@ pub fn varrer(imagens: &mut Gerador, jogos_xbox: &HashSet<String>) -> Vec<Item> 
             };
             let alvo = format!(r"shell:AppsFolder\{aumid}");
             let mut item = Item::novo(origem, &aumid, nome, alvo);
+            if !origem.e_jogo() {
+                let (destino, argumentos) = destino(&shell);
+                item.categoria =
+                    categoria::classificar(&item.nome, &item.alvo, &destino, &argumentos);
+            }
             item.imagem = imagens.icone(&item.id, || Ok(shell));
             Some(item)
         })
@@ -50,12 +58,39 @@ fn enumerar() -> Result<Vec<IShellItem>> {
 }
 
 fn nome(item: &IShellItem, tipo: SIGDN) -> Option<String> {
+    copiar(unsafe { item.GetDisplayName(tipo) }.ok()?)
+}
+
+/// Copia e libera um texto alocado pelo Shell.
+fn copiar(texto: PWSTR) -> Option<String> {
     unsafe {
-        let texto = item.GetDisplayName(tipo).ok()?;
         let copia = texto.to_string().ok();
         CoTaskMemFree(Some(texto.0.cast()));
         copia.filter(|texto| !texto.is_empty())
     }
+}
+
+/// Programa e argumentos por trás de um atalho; vazios quando não é um.
+fn destino(item: &IShellItem) -> (String, String) {
+    let Ok(item) = item.cast::<IShellItem2>() else {
+        return Default::default();
+    };
+    let ler = |chave: &PROPERTYKEY| {
+        unsafe { item.GetString(chave) }
+            .ok()
+            .and_then(copiar)
+            .unwrap_or_default()
+    };
+    (ler(&PKEY_Link_TargetParsingPath), ler(&PKEY_Link_Arguments))
+}
+
+pub fn destino_do_arquivo(caminho: &str) -> (String, String) {
+    if !caminho.to_lowercase().ends_with(".lnk") {
+        return Default::default();
+    }
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(caminho), None::<&IBindCtx>) }
+        .map(|item: IShellItem| destino(&item))
+        .unwrap_or_default()
 }
 
 fn nome_de_analise(item: &IShellItem) -> Option<String> {

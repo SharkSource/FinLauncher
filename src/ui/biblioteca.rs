@@ -2,13 +2,18 @@ use super::ajustes;
 use super::ladrilho::{Acao, ESPACO, Entrada, Formato, Ladrilho, Linha};
 use crate::atalho::Atalho;
 use crate::catalogo::{self, Item, Origem};
+use crate::categoria::{self, Categoria};
 use crate::dados::{self, Janela, Usuario};
+use crate::ordem::Ordem;
 use crate::{abrir, busca, inicializacao, residente, seletor};
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, SendMessageW, WM_SETICON};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ICON_BIG, ICON_SMALL, SW_HIDE, SendMessageW, ShowWindow, WM_CLOSE, WM_SETICON,
+};
 use windows_reactor::*;
 
 const PAINEL: f64 = 200.0;
@@ -18,12 +23,17 @@ const MARGEM: f64 = 24.0;
 
 thread_local! {
     static POSICAO: Cell<Option<Janela>> = const { Cell::new(None) };
+    static JANELA: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
 }
 
 pub fn executar() {
     if let Err(erro) = App::run_component::<Biblioteca>(()) {
         eprintln!("a biblioteca terminou com erro: {erro}");
     }
+    salvar_posicao();
+}
+
+fn salvar_posicao() {
     if let Some(posicao) = POSICAO.get() {
         dados::alterar(|usuario| usuario.janela = Some(posicao));
     }
@@ -35,7 +45,6 @@ enum Secao {
     Favoritos,
     Recentes,
     Jogos,
-    Aplicativos,
     Categoria(String),
     Ajustes,
 }
@@ -49,7 +58,6 @@ impl Secao {
             Self::Favoritos => "favoritos".into(),
             Self::Recentes => "recentes".into(),
             Self::Jogos => "jogos".into(),
-            Self::Aplicativos => "aplicativos".into(),
             Self::Ajustes => "ajustes".into(),
             Self::Categoria(nome) => format!("{}{nome}", Self::CATEGORIA),
         }
@@ -60,7 +68,6 @@ impl Secao {
             "favoritos" => Self::Favoritos,
             "recentes" => Self::Recentes,
             "jogos" => Self::Jogos,
-            "aplicativos" => Self::Aplicativos,
             "ajustes" => Self::Ajustes,
             outra => match outra.strip_prefix(Self::CATEGORIA) {
                 Some(nome) => Self::Categoria(nome.into()),
@@ -75,7 +82,6 @@ impl Secao {
             Self::Favoritos => "Favoritos",
             Self::Recentes => "Recentes",
             Self::Jogos => "Jogos",
-            Self::Aplicativos => "Aplicativos",
             Self::Ajustes => "Ajustes",
             Self::Categoria(nome) => nome,
         }
@@ -93,11 +99,8 @@ impl Secao {
             Self::Todos => true,
             Self::Favoritos => usuario.favoritos.contains(&item.id),
             Self::Recentes => usuario.usos.contains_key(&item.id),
-            Self::Jogos => item.origem.e_jogo() || usuario.jogos.contains(&item.id),
-            Self::Aplicativos => {
-                item.origem == Origem::Aplicativo && !usuario.jogos.contains(&item.id)
-            }
-            Self::Categoria(nome) => usuario.categorias.get(&item.id) == Some(nome),
+            Self::Jogos => categoria::e_jogo(item, usuario),
+            Self::Categoria(nome) => categoria::vigente(item, usuario) == nome,
             Self::Ajustes => false,
         }
     }
@@ -107,9 +110,9 @@ impl Secao {
             Self::Favoritos => {
                 "Clique com o botão direito em um item para adicioná-lo aos favoritos."
             }
-            Self::Recentes => "O que você abrir pelo Lancher aparece aqui.",
+            Self::Recentes => "O que você abrir pelo FinLauncher aparece aqui.",
             Self::Jogos => {
-                "Nenhum jogo da Steam, do Xbox, da Epic ou da GOG foi encontrado. Para incluir outros, clique com o botão direito no item e escolha “Marcar como jogo”."
+                "Nenhum jogo foi encontrado. Para incluir um, clique com o botão direito no item e escolha “Marcar como jogo”."
             }
             Self::Categoria(_) => "Esta categoria está vazia.",
             _ => {
@@ -144,6 +147,9 @@ pub enum Mensagem {
     CampoAlvo(String),
     Dialogo(ContentDialogResult),
     Atalho(Option<usize>),
+    Ordem(Option<usize>),
+    Origem(Option<Origem>),
+    Categoria(Option<String>),
     IniciarComWindows(bool),
     FecharAoAbrir(bool),
     RestaurarOcultos,
@@ -155,9 +161,21 @@ pub struct Biblioteca {
     /// Nomes normalizados, na mesma ordem de `itens`.
     chaves: Vec<String>,
     usuario: Usuario,
-    categorias: Rc<[String]>,
+    /// Categorias em uso, para a navegação.
+    categorias: Vec<String>,
+    /// Categorias oferecidas no menu dos itens.
+    opcoes: Rc<[String]>,
     secao: Secao,
     filtro: String,
+    /// Origem escolhida no filtro; `None` mostra todas.
+    origem: Option<Origem>,
+    /// Origens presentes na seção atual.
+    origens: Vec<Origem>,
+    /// Categoria escolhida no filtro; `None` mostra todas.
+    categoria: Option<String>,
+    /// Categorias presentes na seção atual.
+    categorias_da_secao: Vec<String>,
+    total: usize,
     largura: f64,
     linhas: Rc<[Rc<[Ladrilho]>]>,
     revisao: u64,
@@ -190,9 +208,15 @@ impl Component for Biblioteca {
             itens: Vec::new(),
             chaves: Vec::new(),
             usuario,
-            categorias: Rc::new([]),
+            categorias: Vec::new(),
+            opcoes: Rc::new([]),
             secao: Secao::Todos,
             filtro: String::new(),
+            origem: None,
+            origens: Vec::new(),
+            categoria: None,
+            categorias_da_secao: Vec::new(),
+            total: 0,
             largura: 1000.0,
             linhas: Rc::new([]),
             revisao: 0,
@@ -208,7 +232,7 @@ impl Component for Biblioteca {
         biblioteca.receber(dados::catalogo());
         biblioteca.varrer(false, context);
         let _ = context.run_window(|janela| {
-            definir_icone(HWND(janela.as_raw()));
+            preparar_janela(HWND(janela.as_raw()));
             Mensagem::Nada
         });
         biblioteca
@@ -219,8 +243,13 @@ impl Component for Biblioteca {
             Mensagem::Nada => {}
             Mensagem::Secao(etiqueta) => {
                 if let Some(etiqueta) = etiqueta {
-                    self.secao = Secao::de_etiqueta(&etiqueta);
-                    self.recalcular();
+                    let secao = Secao::de_etiqueta(&etiqueta);
+                    if secao != self.secao {
+                        self.secao = secao;
+                        self.origem = None;
+                        self.categoria = None;
+                        self.recalcular();
+                    }
                 }
             }
             Mensagem::Filtro(texto) => {
@@ -282,9 +311,10 @@ impl Component for Biblioteca {
                 });
             }
             Mensagem::Procurar => {
-                self.seletor = Some(
-                    context.spawn_background(|_| Mensagem::Procurado(seletor::escolher_arquivo())),
-                );
+                let dona = JANELA.get().0 as usize;
+                self.seletor = Some(context.spawn_background(move |_| {
+                    Mensagem::Procurado(seletor::escolher_arquivo(dona))
+                }));
             }
             Mensagem::Procurado(escolhido) => {
                 self.seletor = None;
@@ -321,8 +351,15 @@ impl Component for Biblioteca {
                         self.adicionar(Item::manual(&nome, &alvo).into_iter().collect(), context);
                     }
                     Some(Dialogo::Categoria { id, nome }) => {
-                        let nome = nome.trim().to_owned();
+                        let nome = nome.trim();
                         if !nome.is_empty() {
+                            // Reaproveita a existente, ainda que escrita de outro jeito.
+                            let chave = busca::normalizar(nome);
+                            let existente = self
+                                .opcoes
+                                .iter()
+                                .find(|outra| busca::normalizar(outra) == chave);
+                            let nome = existente.map_or_else(|| nome.to_owned(), String::clone);
                             self.agir(id, Acao::Categoria(Some(nome)), context);
                         }
                     }
@@ -339,6 +376,26 @@ impl Component for Biblioteca {
                 self.usuario = dados::alterar(|usuario| usuario.atalho = atalho);
                 self.aviso = (!residente::recarregar_atalho())
                     .then(|| format!("{} já está em uso por outro programa.", atalho.rotulo()));
+            }
+            Mensagem::Ordem(indice) => {
+                if let Some(&ordem) = indice.and_then(|i| Ordem::TODAS.get(i))
+                    && ordem != self.usuario.ordem
+                {
+                    self.usuario = dados::alterar(|usuario| usuario.ordem = ordem);
+                    self.recalcular();
+                }
+            }
+            Mensagem::Origem(origem) => {
+                if origem != self.origem {
+                    self.origem = origem;
+                    self.recalcular();
+                }
+            }
+            Mensagem::Categoria(categoria) => {
+                if categoria != self.categoria {
+                    self.categoria = categoria;
+                    self.recalcular();
+                }
             }
             Mensagem::IniciarComWindows(ativar) => {
                 if ativar != self.inicia_com_windows {
@@ -373,7 +430,7 @@ impl Component for Biblioteca {
         if let Some(posicao) = self.posicao_inicial {
             aparencia = aparencia.initial_placement(posicao);
         }
-        context.window_title("Lancher");
+        context.window_title("FinLauncher");
         context.window_visuals(aparencia);
         context.on_window_size(context.callback(Mensagem::Tamanho));
         context.on_window_placement(context.callback(|posicao: WindowPlacement| {
@@ -397,20 +454,21 @@ impl Component for Biblioteca {
             .rows([GridLength::Auto, GridLength::STAR])
             .children((
                 TitleBar::new()
-                    .title("Lancher")
+                    .title("FinLauncher")
                     .preferred_height(WindowTitleBarHeight::Tall)
                     .content(self.campo(context)),
                 Border::new()
                     .grid_row(1)
                     .background(Color::transparent())
+                    // Nada é copiado: "copiar" é só a operação que toda origem oferece.
                     .drop_policy(
                         DragDropPolicy::new()
                             .storage_items(
-                                DragDropAction::new(DragDropOperation::Link)
-                                    .caption("Adicionar ao Lancher"),
+                                DragDropAction::new(DragDropOperation::Copy)
+                                    .caption("Adicionar ao FinLauncher"),
                             )
                             .text(
-                                DragDropAction::new(DragDropOperation::Link)
+                                DragDropAction::new(DragDropOperation::Copy)
                                     .caption("Adicionar endereço"),
                             ),
                     )
@@ -441,7 +499,7 @@ impl Biblioteca {
 
     fn adicionar(&mut self, novos: Vec<Item>, context: &ComponentContext<Self>) {
         if novos.is_empty() {
-            self.aviso = Some("Não há nada que o Lancher possa abrir nesse item.".into());
+            self.aviso = Some("Não há nada que o FinLauncher possa abrir nesse item.".into());
             return;
         }
         self.usuario = dados::alterar(|usuario| {
@@ -495,11 +553,7 @@ impl Biblioteca {
                 });
             }
             Acao::AlternarJogo => {
-                self.usuario = dados::alterar(|usuario| {
-                    if !usuario.jogos.remove(&id) {
-                        usuario.jogos.insert(id);
-                    }
-                });
+                self.usuario = dados::alterar(|usuario| categoria::alternar_jogo(&item, usuario));
             }
             Acao::Ocultar => {
                 self.usuario = dados::alterar(|usuario| {
@@ -556,38 +610,83 @@ impl Biblioteca {
         (((self.disponivel() + ESPACO) / ladrilho) as usize).max(1)
     }
 
+    /// A seção "Recentes" tem ordem própria.
+    fn ordem(&self) -> Ordem {
+        if self.secao == Secao::Recentes {
+            Ordem::Recentes
+        } else {
+            self.usuario.ordem
+        }
+    }
+
     /// Refaz a lista visível. Chamado só quando algo que a afeta muda.
     fn recalcular(&mut self) {
         let usuario = &self.usuario;
-        let nomes: BTreeSet<&String> = usuario.categorias.values().collect();
-        self.categorias = nomes.into_iter().cloned().collect();
+        let mut opcoes: BTreeSet<&str> = Categoria::TODAS.map(Categoria::rotulo).into();
+        opcoes.extend(usuario.categorias.values().map(String::as_str));
+        self.opcoes = categoria::ordenar(&opcoes).into();
+
+        let em_uso: BTreeSet<&str> = self
+            .itens
+            .iter()
+            .filter(|item| !usuario.ocultos.contains(&item.id))
+            .map(|item| categoria::vigente(item, usuario))
+            .collect();
+        self.categorias = categoria::ordenar(&em_uso);
+        // "Jogos" já tem a própria seção.
+        self.categorias
+            .retain(|nome| nome != Categoria::Jogos.rotulo());
         if let Secao::Categoria(nome) = &self.secao
             && !self.categorias.contains(nome)
         {
             self.secao = Secao::Todos;
         }
 
-        let na_secao = || {
-            self.itens
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| self.secao.contem(item, usuario))
-        };
+        let na_secao: Vec<usize> = (0..self.itens.len())
+            .filter(|&i| {
+                let item = &self.itens[i];
+                self.secao.contem(item, usuario) && !usuario.ocultos.contains(&item.id)
+            })
+            .collect();
+        self.origens = Origem::TODAS
+            .into_iter()
+            .filter(|origem| na_secao.iter().any(|&i| self.itens[i].origem == *origem))
+            .collect();
+        if self
+            .origem
+            .is_some_and(|origem| !self.origens.contains(&origem))
+        {
+            self.origem = None;
+        }
+        let presentes: BTreeSet<&str> = na_secao
+            .iter()
+            .map(|&i| categoria::vigente(&self.itens[i], usuario))
+            .collect();
+        self.categorias_da_secao = categoria::ordenar(&presentes);
+        if self
+            .categoria
+            .as_ref()
+            .is_some_and(|nome| !self.categorias_da_secao.contains(nome))
+        {
+            self.categoria = None;
+        }
+        let filtrados = na_secao.into_iter().filter(|&i| {
+            let item = &self.itens[i];
+            self.origem.is_none_or(|origem| item.origem == origem)
+                && self
+                    .categoria
+                    .as_ref()
+                    .is_none_or(|nome| categoria::vigente(item, usuario) == nome)
+        });
         let visiveis: Vec<usize> = if self.filtro.trim().is_empty() {
-            let mut visiveis: Vec<usize> = na_secao()
-                .filter(|(_, item)| !usuario.ocultos.contains(&item.id))
-                .map(|(indice, _)| indice)
-                .collect();
-            if self.secao == Secao::Recentes {
-                visiveis.sort_by_key(|&i| {
-                    std::cmp::Reverse(usuario.usos.get(&self.itens[i].id).map(|uso| uso.ultimo))
-                });
-            }
+            let mut visiveis: Vec<usize> = filtrados.collect();
+            self.ordem().aplicar(&mut visiveis, &self.itens, usuario);
             visiveis
         } else {
-            let candidatos = na_secao().map(|(i, item)| (i, &**item, self.chaves[i].as_str()));
+            let candidatos = filtrados.map(|i| (i, &*self.itens[i], self.chaves[i].as_str()));
             busca::buscar(&self.filtro, candidatos, usuario, usize::MAX)
         };
+        self.total = visiveis.len();
         self.linhas = visiveis
             .chunks(self.colunas())
             .map(|linha| {
@@ -595,7 +694,7 @@ impl Biblioteca {
                     .iter()
                     .map(|&i| Ladrilho {
                         favorito: usuario.favoritos.contains(&self.itens[i].id),
-                        jogo: usuario.jogos.contains(&self.itens[i].id),
+                        jogo: categoria::e_jogo(&self.itens[i], usuario),
                         item: Rc::clone(&self.itens[i]),
                     })
                     .collect()
@@ -649,13 +748,14 @@ impl Biblioteca {
             item(Secao::Favoritos, Symbol::Favorite.into()),
             item(Secao::Recentes, Symbol::Clock.into()),
             item(Secao::Jogos, Icon::font("\u{e7fc}")),
-            item(Secao::Aplicativos, Icon::font("\u{ecaa}")),
         ];
-        secoes.extend(
-            self.categorias
-                .iter()
-                .map(|nome| item(Secao::Categoria(nome.clone()), Symbol::Tag.into())),
-        );
+        secoes.extend(self.categorias.iter().map(|nome| {
+            let icone = match Categoria::de_rotulo(nome) {
+                Some(categoria) => Icon::font(categoria.glifo()),
+                None => Symbol::Tag.into(),
+            };
+            item(Secao::Categoria(nome.clone()), icone)
+        }));
         let compacto = self.largura < LARGURA_COMPACTA;
         NavigationView::new()
             .pane_display_mode(if compacto {
@@ -723,10 +823,105 @@ impl Biblioteca {
                     .on_click(context.message(Mensagem::Adicionar))
                     .content("Adicionar"),
             ));
-        Grid::new()
-            .columns([GridLength::STAR, GridLength::Auto])
+        let mut partes: Vec<View> = vec![
+            Grid::new()
+                .columns([GridLength::STAR, GridLength::Auto])
+                .children((titulo, acoes))
+                .into(),
+        ];
+        if self.secao != Secao::Ajustes {
+            partes.push(self.barra(context));
+        }
+        StackPanel::new()
+            .spacing(8.0)
             .margin(Thickness::new(MARGEM, 16.0, MARGEM, 12.0))
-            .children((titulo, acoes))
+            .children(partes)
+            .into()
+    }
+
+    /// Filtros por categoria e origem, classificação e contagem.
+    fn barra(&self, context: &ViewContext<Self>) -> View {
+        // As três caixas dividem a linha com a contagem em janelas estreitas.
+        let largura = ((self.disponivel() - 88.0) / 3.0).clamp(96.0, 184.0);
+        let mut partes = Vec::new();
+        // Dentro de uma categoria o filtro teria uma opção só.
+        if !matches!(self.secao, Secao::Categoria(_)) {
+            let categorias = self.categorias_da_secao.clone();
+            let rotulos =
+                std::iter::once("Todas as categorias").chain(categorias.iter().map(String::as_str));
+            let selecionada = self
+                .categoria
+                .as_ref()
+                .and_then(|nome| categorias.iter().position(|outra| outra == nome))
+                .map_or(0, |i| i + 1);
+            // A chave recria a caixa quando as opções mudam; senão, ela perderia a seleção.
+            let chave = format!("categoria:{categorias:?}");
+            let caixa = ComboBox::new()
+                .width(largura)
+                .automation_name("Filtrar por categoria")
+                .items_source(rotulos)
+                .selected_index(selecionada);
+            partes.push(KeyedView::new(
+                chave,
+                caixa.on_selection_changed(context.callback(move |indice: Option<usize>| {
+                    match indice {
+                        Some(0) => Mensagem::Categoria(None),
+                        Some(i) => Mensagem::Categoria(categorias.get(i - 1).cloned()),
+                        None => Mensagem::Nada,
+                    }
+                })),
+            ));
+        }
+        let origens = self.origens.clone();
+        let rotulos =
+            std::iter::once("Todas as origens").chain(origens.iter().map(|origem| origem.rotulo()));
+        let selecionada = self
+            .origem
+            .and_then(|origem| origens.iter().position(|outra| *outra == origem))
+            .map_or(0, |i| i + 1);
+        let chave = format!("origem:{origens:?}");
+        let caixa = ComboBox::new()
+            .width(largura)
+            .automation_name("Filtrar por origem")
+            .items_source(rotulos)
+            .selected_index(selecionada);
+        partes.push(KeyedView::new(
+            chave,
+            caixa.on_selection_changed(context.callback(
+                move |indice: Option<usize>| match indice {
+                    Some(0) => Mensagem::Origem(None),
+                    Some(i) => Mensagem::Origem(origens.get(i - 1).copied()),
+                    None => Mensagem::Nada,
+                },
+            )),
+        ));
+        // Na busca vale a relevância, e "Recentes" já tem a sua ordem.
+        if self.secao != Secao::Recentes && self.filtro.trim().is_empty() {
+            partes.push(KeyedView::new(
+                "ordem",
+                ComboBox::new()
+                    .width(largura)
+                    .automation_name("Classificar por")
+                    .items_source(Ordem::TODAS.map(Ordem::rotulo))
+                    .selected_index(Ordem::TODAS.iter().position(|o| *o == self.usuario.ordem))
+                    .on_selection_changed(context.callback(Mensagem::Ordem)),
+            ));
+        }
+        partes.push(KeyedView::new(
+            "total",
+            TextBlock::new()
+                .text(match self.total {
+                    1 => "1 item".to_owned(),
+                    n => format!("{n} itens"),
+                })
+                .opacity(0.7)
+                .vertical_alignment(VerticalAlignment::Center),
+        ));
+        StackPanel::new()
+            .orientation(Orientation::Horizontal)
+            .spacing(8.0)
+            .min_height(32.0)
+            .keyed_children(partes)
             .into()
     }
 
@@ -742,6 +937,8 @@ impl Biblioteca {
         if self.linhas.is_empty() {
             let texto = if !self.filtro.trim().is_empty() {
                 "Nenhum resultado para essa busca."
+            } else if self.origem.is_some() || self.categoria.is_some() {
+                "Nenhum item combina com esses filtros."
             } else if self.varredura.is_some() {
                 "Procurando apps e jogos…"
             } else {
@@ -758,7 +955,7 @@ impl Biblioteca {
                 .into();
         }
         let linhas = Rc::clone(&self.linhas);
-        let categorias = Rc::clone(&self.categorias);
+        let categorias = Rc::clone(&self.opcoes);
         let formato = self.secao.formato();
         let ao_agir = context.callback(Mensagem::Agir);
         let fonte = VirtualSource::new(
@@ -801,7 +998,7 @@ impl Biblioteca {
         match &self.dialogo {
             None => base,
             Some(Dialogo::Adicionar { nome, alvo }) => base
-                .title("Adicionar ao Lancher")
+                .title("Adicionar ao FinLauncher")
                 .primary_button_text("Adicionar")
                 .is_primary_button_enabled(!alvo.trim().is_empty())
                 .content(
@@ -842,7 +1039,11 @@ fn e_url(texto: &str) -> bool {
         && !texto.contains(char::is_whitespace)
 }
 
-fn definir_icone(janela: HWND) {
+fn preparar_janela(janela: HWND) {
+    JANELA.set(janela);
+    unsafe {
+        let _ = SetWindowSubclass(janela, Some(ao_fechar), 1, 0);
+    }
     let icone = LPARAM(residente::icone_do_executavel().0 as isize);
     for tamanho in [ICON_SMALL, ICON_BIG] {
         unsafe {
@@ -854,4 +1055,24 @@ fn definir_icone(janela: HWND) {
             )
         };
     }
+}
+
+/// Encerra o processo direto, sem desmontar a interface.
+///
+/// O WinUI causa uma violação de acesso ao destruir a janela com um diálogo aberto. Como cada
+/// mudança é gravada na hora, só falta guardar a posição da janela.
+extern "system" fn ao_fechar(
+    janela: HWND,
+    mensagem: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if mensagem == WM_CLOSE {
+        let _ = unsafe { ShowWindow(janela, SW_HIDE) };
+        salvar_posicao();
+        std::process::exit(0);
+    }
+    unsafe { DefSubclassProc(janela, mensagem, w, l) }
 }

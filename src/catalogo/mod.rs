@@ -7,6 +7,7 @@ mod steam;
 mod vdf;
 mod xbox;
 
+use crate::categoria::{self, Categoria};
 use crate::{busca, com, dados, imagens};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -23,6 +24,15 @@ pub enum Origem {
 }
 
 impl Origem {
+    pub const TODAS: [Self; 6] = [
+        Self::Aplicativo,
+        Self::Steam,
+        Self::Xbox,
+        Self::Epic,
+        Self::Gog,
+        Self::Manual,
+    ];
+
     pub fn e_jogo(self) -> bool {
         matches!(self, Self::Steam | Self::Xbox | Self::Epic | Self::Gog)
     }
@@ -53,6 +63,9 @@ pub struct Item {
     /// Miniatura já reduzida, no cache em disco.
     #[serde(default)]
     pub imagem: Option<PathBuf>,
+    /// Deduzida na varredura; a escolha do usuário fica em `Usuario::categorias`.
+    #[serde(default)]
+    pub categoria: Categoria,
     /// A miniatura é uma capa vertical (2:3), e não um ícone quadrado.
     #[serde(default)]
     pub capa: bool,
@@ -68,6 +81,11 @@ impl Item {
             argumentos: String::new(),
             pasta: String::new(),
             imagem: None,
+            categoria: if origem.e_jogo() {
+                Categoria::Jogos
+            } else {
+                Categoria::Outros
+            },
             capa: false,
         }
     }
@@ -87,7 +105,12 @@ impl Item {
             nome => nome.to_owned(),
         };
         let mut item = Self::novo(Origem::Manual, alvo, nome, alvo.to_owned());
-        if caminho.is_file()
+        // Atalhos (.lnk) já trazem a própria pasta de trabalho, argumentos e elevação.
+        let atalho = caminho
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if !atalho
+            && caminho.is_file()
             && let Some(pasta) = caminho.parent()
         {
             item.pasta = pasta.to_string_lossy().into_owned();
@@ -126,6 +149,8 @@ fn varrer_na_thread(manuais: Vec<Item>, refazer_imagens: bool) -> Vec<Item> {
         if let Some(caminho) = item.caminho() {
             item.imagem = imagens.icone_de_caminho(&item.id, caminho);
         }
+        let (destino, argumentos) = menu_iniciar::destino_do_arquivo(&item.alvo);
+        item.categoria = categoria::classificar(&item.nome, &item.alvo, &destino, &argumentos);
         item
     }));
     let itens = unificar(itens);
@@ -165,6 +190,22 @@ mod testes {
         let outro = Item::novo(Origem::Aplicativo, "y", "Ábaco".into(), "y".into());
         let itens = unificar(vec![jogo.clone(), atalho, outro.clone(), jogo.clone()]);
         assert_eq!(itens, vec![outro, jogo]);
+    }
+
+    #[test]
+    fn atalho_mantem_a_propria_pasta_de_trabalho() {
+        let pasta = std::env::temp_dir().join(format!("finlauncher-lnk-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let criar = |nome: &str| {
+            let arquivo = pasta.join(nome);
+            std::fs::write(&arquivo, b"x").unwrap();
+            Item::manual("", &arquivo.to_string_lossy()).unwrap()
+        };
+        let (atalho, programa) = (criar("TV - Segunda tela.LNK"), criar("jogo.exe"));
+        std::fs::remove_dir_all(&pasta).unwrap();
+        assert_eq!(atalho.nome, "TV - Segunda tela");
+        assert_eq!(atalho.pasta, "");
+        assert_eq!(Path::new(&programa.pasta), pasta);
     }
 
     #[test]

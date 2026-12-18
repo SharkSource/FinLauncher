@@ -4,13 +4,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTask
 use windows::Win32::UI::Shell::{
     FOS_NODEREFERENCELINKS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 /// Abre o seletor de arquivos do Windows e bloqueia até a escolha.
 ///
-/// Roda em uma thread própria, porque o diálogo exige STA e tem o próprio laço de mensagens.
-pub fn escolher_arquivo() -> Option<String> {
-    let dona = unsafe { GetForegroundWindow() }.0 as usize;
+/// Roda em uma thread própria, porque o diálogo exige STA e tem o próprio laço de mensagens. `dona` é o
+/// identificador da janela que fica bloqueada enquanto isso, como inteiro para cruzar threads.
+pub fn escolher_arquivo(dona: usize) -> Option<String> {
     std::thread::spawn(move || {
         let _com = Apartamento::novo();
         unsafe {

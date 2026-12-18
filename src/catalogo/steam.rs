@@ -126,7 +126,7 @@ mod testes {
 
     #[test]
     fn percorre_todas_as_bibliotecas_e_acha_a_capa() {
-        let base = std::env::temp_dir().join(format!("lancher-steam-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("finlauncher-steam-{}", std::process::id()));
         let (raiz, outra) = (base.join("Steam"), base.join("Outra"));
         let capas = raiz.join(r"appcache\librarycache\20\abc123");
         for pasta in [

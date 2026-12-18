@@ -1,9 +1,12 @@
-# Lancher
+# FinLauncher
 
 Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3. Somente 64 bits.
 
 - **Biblioteca**: grade com Menu Iniciar, apps da Store, Steam, Xbox/Game Pass, Epic e GOG, além de
   arquivos, pastas e endereços adicionados por você (botão *Adicionar* ou arrastar e soltar).
+- **Categorias**: cada item é classificado sozinho pelo programa que abre (Jogos, Internet,
+  Desenvolvimento, Sistema…). Para mudar ou criar uma categoria, clique com o botão direito no item.
+  A lista pode ser filtrada por categoria e origem e ordenada por nome ou uso.
 - **Busca rápida**: `Ctrl + Alt + Espaço` em qualquer lugar. `Enter` abre, `Ctrl + Enter` abre como
   administrador, `Esc` fecha. O atalho pode ser trocado nos ajustes.
 
@@ -27,7 +30,7 @@ Requer Rust 1.95+, as ferramentas C++ do Visual Studio, o SDK do Windows e o
 mais novo, que também precisa estar instalado na máquina de quem usa.
 
 ```sh
-cargo build --release   # target/x86_64-pc-windows-msvc/release/lancher.exe
+cargo build --release   # target/x86_64-pc-windows-msvc/release/finlauncher.exe
 cargo test
 ```
 
@@ -38,13 +41,16 @@ cargo test
 | `--bandeja` | Só o residente |
 | `--varrer` | Lista na saída padrão o que foi encontrado (use com `\| more`) |
 
-Os dados ficam em `%LOCALAPPDATA%\Lancher`; a variável `LANCHER_DADOS` aponta outra pasta, útil em
+Os dados ficam em `%LOCALAPPDATA%\FinLauncher`; a variável `FINLAUNCHER_DADOS` aponta outra pasta, útil em
 testes.
 
 ## Código
 
 - `src/residente.rs`: bandeja, atalho global e criação dos processos de interface
 - `src/catalogo/`: uma fonte por arquivo
+- `src/categoria.rs`: regras das categorias automáticas (para ensinar um programa novo, inclua o
+  nome dele em `REGRAS`)
+- `src/ordem.rs`: critérios de classificação
 - `src/imagens.rs`: extração e redução de ícones e capas
 - `src/dados.rs`: preferências e cache
 - `src/ui/`: telas em [`windows-reactor`](https://crates.io/crates/windows-reactor) (preview da

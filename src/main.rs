@@ -1,16 +1,18 @@
 #![windows_subsystem = "windows"]
 
 #[cfg(not(target_pointer_width = "64"))]
-compile_error!("o Lancher é distribuído somente em 64 bits");
+compile_error!("o FinLauncher é distribuído somente em 64 bits");
 
 mod abrir;
 mod atalho;
 mod busca;
 mod catalogo;
+mod categoria;
 mod com;
 mod dados;
 mod imagens;
 mod inicializacao;
+mod ordem;
 mod residente;
 mod seletor;
 mod ui;

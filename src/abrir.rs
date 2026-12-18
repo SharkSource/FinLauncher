@@ -5,13 +5,16 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
-/// Abre o item pelo Shell, o mesmo caminho usado pelo Explorer.
+/// Abre o item pelo Shell, com o mesmo efeito do clique duplo no Explorer.
+///
+/// O verbo nulo é o padrão do item. "open" ignoraria a opção "Executar como administrador" dos
+/// atalhos.
 pub fn abrir(item: &Item, como_administrador: bool) -> Result<()> {
     executar(
         if como_administrador {
             w!("runas")
         } else {
-            w!("open")
+            PCWSTR::null()
         },
         &item.alvo,
         &item.argumentos,

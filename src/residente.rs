@@ -31,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, w};
 
-const CLASSE: PCWSTR = w!("Lancher.Residente");
+const CLASSE: PCWSTR = w!("FinLauncher.Residente");
 const WM_BANDEJA: u32 = WM_APP + 1;
 const WM_ABRIR: u32 = WM_APP + 2;
 const WM_RECARREGAR_ATALHO: u32 = WM_APP + 3;
@@ -58,7 +58,7 @@ thread_local! {
 /// Torna este processo o residente ou, se já houver um, repassa a ele o pedido de abrir a tela.
 pub fn executar(tela: Option<Tela>) {
     unsafe {
-        let _unico = CreateMutexW(None, false, w!(r"Local\Lancher.Residente"));
+        let _unico = CreateMutexW(None, false, w!(r"Local\FinLauncher.Residente"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
             if let (Some(tela), Some(janela)) = (tela, localizar()) {
                 // Cede ao residente o direito de trazer a janela para a frente.
@@ -80,7 +80,7 @@ pub fn executar(tela: Option<Tela>) {
         let Ok(janela) = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             CLASSE,
-            w!("Lancher"),
+            w!("FinLauncher"),
             WS_OVERLAPPED,
             0,
             0,
@@ -293,7 +293,7 @@ fn mostrar_icone(janela: HWND) {
     icone.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
     icone.uCallbackMessage = WM_BANDEJA;
     icone.hIcon = icone_do_executavel();
-    copiar(&mut icone.szTip, "Lancher");
+    copiar(&mut icone.szTip, "FinLauncher");
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &icone);
         icone.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -307,7 +307,7 @@ fn avisar_atalho_ocupado(janela: HWND) {
     icone.dwInfoFlags = NIIF_WARNING;
     copiar(&mut icone.szInfoTitle, "Atalho indisponível");
     let texto = format!(
-        "{} já está em uso por outro programa. Escolha outro nos ajustes do Lancher.",
+        "{} já está em uso por outro programa. Escolha outro nos ajustes do FinLauncher.",
         dados::usuario().atalho.rotulo()
     );
     copiar(&mut icone.szInfo, &texto);

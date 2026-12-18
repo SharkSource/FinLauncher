@@ -3,7 +3,7 @@
 use windows_registry::{CURRENT_USER, Result};
 
 const CHAVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const VALOR: &str = "Lancher";
+const VALOR: &str = "FinLauncher";
 
 pub fn ativa() -> bool {
     CURRENT_USER
