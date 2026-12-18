@@ -18,7 +18,9 @@ use windows::Win32::UI::Shell::{
 use windows::core::{HSTRING, Interface, Result};
 
 /// O dobro do tamanho exibido, para continuar nítido em telas com escala de 200%.
-const LADO_ICONE: i32 = 96;
+const LADO_ICONE: i32 = 112;
+/// Maior tamanho dos ícones antigos. Acima dele, o Shell os devolve dentro de uma moldura.
+const LADO_ANTIGO: i32 = 48;
 const CAPA: (u32, u32) = (264, 396);
 
 pub struct Gerador {
@@ -50,20 +52,11 @@ impl Gerador {
     ) -> Option<PathBuf> {
         self.em_cache(id, |fabrica, destino| unsafe {
             let origem: IShellItemImageFactory = item()?.cast()?;
-            let tamanho = SIZE {
-                cx: LADO_ICONE,
-                cy: LADO_ICONE,
-            };
-            let bitmap = origem.GetImage(tamanho, SIIGBF_ICONONLY)?;
-            let resultado = fabrica
-                .CreateBitmapFromHBITMAP(
-                    bitmap,
-                    HPALETTE::default(),
-                    WICBitmapUsePremultipliedAlpha,
-                )
-                .and_then(|imagem| gravar_png(fabrica, &imagem.cast()?, destino));
-            let _ = DeleteObject(bitmap.into());
-            resultado
+            let mut imagem = extrair(fabrica, &origem, LADO_ICONE)?;
+            if tem_moldura(&imagem) {
+                imagem = extrair(fabrica, &origem, LADO_ANTIGO)?;
+            }
+            gravar_png(fabrica, &imagem, destino)
         })
     }
 
@@ -106,6 +99,50 @@ impl Gerador {
         }
         destino.is_file().then_some(destino)
     }
+}
+
+unsafe fn extrair(
+    fabrica: &IWICImagingFactory,
+    origem: &IShellItemImageFactory,
+    lado: i32,
+) -> Result<IWICBitmapSource> {
+    unsafe {
+        let bitmap = origem.GetImage(SIZE { cx: lado, cy: lado }, SIIGBF_ICONONLY)?;
+        let imagem = fabrica.CreateBitmapFromHBITMAP(
+            bitmap,
+            HPALETTE::default(),
+            WICBitmapUsePremultipliedAlpha,
+        );
+        let _ = DeleteObject(bitmap.into());
+        imagem?.cast()
+    }
+}
+
+/// Reconhece o ícone pequeno que o Shell centraliza em um quadro com contorno.
+fn tem_moldura(imagem: &IWICBitmapSource) -> bool {
+    let (mut largura, mut altura) = (0, 0);
+    if unsafe { imagem.GetSize(&mut largura, &mut altura) }.is_err() || largura != altura {
+        return false;
+    }
+    let lado = largura as usize;
+    let mut pixels = vec![0u8; lado * lado * 4];
+    unsafe { imagem.CopyPixels(std::ptr::null(), largura * 4, &mut pixels) }.is_ok()
+        && contorno_vazio(&pixels, lado)
+}
+
+/// Contorno desenhado nos quatro lados e nada entre ele e o ícone do centro.
+fn contorno_vazio(bgra: &[u8], lado: usize) -> bool {
+    let opaco = |x: usize, y: usize| bgra[(y * lado + x) * 4 + 3] != 0;
+    let (meio, fim, borda) = (lado / 2, lado - 1, lado / 28);
+    let contornado = (0..borda).any(|d| opaco(meio, d))
+        && (0..borda).any(|d| opaco(meio, fim - d))
+        && (0..borda).any(|d| opaco(d, meio))
+        && (0..borda).any(|d| opaco(fim - d, meio));
+    let vao = |d: usize| {
+        (d..=fim - d)
+            .all(|i| !opaco(i, d) && !opaco(i, fim - d) && !opaco(d, i) && !opaco(fim - d, i))
+    };
+    contornado && (2 * borda..lado / 5).all(vao)
 }
 
 unsafe fn gravar_png(
@@ -154,6 +191,25 @@ fn fnv1a(texto: &str) -> u64 {
 mod testes {
     use super::*;
 
+    #[test]
+    fn reconhece_so_o_icone_emoldurado() {
+        const LADO: usize = 112;
+        let emoldurado = |cheio: &dyn Fn(usize) -> bool| {
+            let mut bgra = vec![0u8; LADO * LADO * 4];
+            for y in 0..LADO {
+                for x in 0..LADO {
+                    let beira = x.min(y).min(LADO - 1 - x).min(LADO - 1 - y);
+                    bgra[(y * LADO + x) * 4 + 3] = if cheio(beira) { 255 } else { 0 };
+                }
+            }
+            contorno_vazio(&bgra, LADO)
+        };
+        assert!(emoldurado(&|beira| beira == 1 || beira >= 32));
+        assert!(!emoldurado(&|_| true));
+        assert!(!emoldurado(&|beira| beira >= 32));
+        assert!(!emoldurado(&|beira| beira == 1 || beira >= 12));
+    }
+
     fn dimensoes(png: &Path) -> (u32, u32) {
         let bytes = fs::read(png).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
@@ -179,7 +235,7 @@ mod testes {
         let sobras = fs::read_dir(&pasta).unwrap().count();
         fs::remove_dir_all(&pasta).unwrap();
 
-        assert_eq!(icone.unwrap().0, (96, 96));
+        assert_eq!(icone.unwrap().0, (112, 112));
         assert_eq!(capa, Some(CAPA));
         assert_eq!(invalida, None);
         assert_eq!(sobras, 2, "arquivos temporários devem ser removidos");

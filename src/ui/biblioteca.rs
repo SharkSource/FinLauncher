@@ -1,5 +1,5 @@
 use super::ajustes;
-use super::ladrilho::{Acao, ESPACO, Entrada, Formato, Ladrilho, Linha};
+use super::ladrilho::{Acao, ESPACO, Entrada, Fileira, Formato, Ladrilho, Linha};
 use crate::atalho::Atalho;
 use crate::catalogo::{self, Item, Origem};
 use crate::categoria::{self, Categoria};
@@ -104,22 +104,6 @@ impl Secao {
             Self::Ajustes => false,
         }
     }
-
-    fn vazio(&self) -> &'static str {
-        match self {
-            Self::Favoritos => {
-                "Clique com o botão direito em um item para adicioná-lo aos favoritos."
-            }
-            Self::Recentes => "O que você abrir pelo FinLauncher aparece aqui.",
-            Self::Jogos => {
-                "Nenhum jogo foi encontrado. Para incluir um, clique com o botão direito no item e escolha “Marcar como jogo”."
-            }
-            Self::Categoria(_) => "Esta categoria está vazia.",
-            _ => {
-                "Nada por aqui ainda. Arraste um programa, um atalho ou uma pasta para esta janela."
-            }
-        }
-    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -149,6 +133,7 @@ pub enum Mensagem {
     Atalho(Option<usize>),
     Ordem(Option<usize>),
     AlternarExibicao,
+    LimparFiltros,
     Origem(Option<Origem>),
     Categoria(Option<String>),
     IniciarComWindows(bool),
@@ -178,7 +163,7 @@ pub struct Biblioteca {
     categorias_da_secao: Vec<String>,
     total: usize,
     largura: f64,
-    linhas: Rc<[Rc<[Ladrilho]>]>,
+    linhas: Rc<[Fileira]>,
     revisao: u64,
     varredura: Option<ComponentTask>,
     seletor: Option<ComponentTask>,
@@ -267,7 +252,11 @@ impl Component for Biblioteca {
                 self.recalcular();
             }
             Mensagem::AbrirPrimeiro => {
-                let primeiro = self.linhas.first().and_then(|linha| linha.first());
+                // Sem busca, Enter não deve abrir um item que ninguém escolheu.
+                let primeiro = match self.linhas.first() {
+                    Some(Fileira::Itens(linha)) if !self.filtro.trim().is_empty() => linha.first(),
+                    _ => None,
+                };
                 if let Some(id) = primeiro.map(|ladrilho| ladrilho.item.id.clone()) {
                     self.agir(id, Acao::Abrir, context);
                 }
@@ -393,6 +382,11 @@ impl Component for Biblioteca {
                         Exibicao::Lista => Exibicao::Grade,
                     };
                 });
+                self.recalcular();
+            }
+            Mensagem::LimparFiltros => {
+                self.origem = None;
+                self.categoria = None;
                 self.recalcular();
             }
             Mensagem::Origem(origem) => {
@@ -707,20 +701,48 @@ impl Biblioteca {
             busca::buscar(&self.filtro, candidatos, usuario, usize::MAX)
         };
         self.total = visiveis.len();
-        self.linhas = visiveis
-            .chunks(self.colunas())
-            .map(|linha| {
-                linha
-                    .iter()
-                    .map(|&i| Ladrilho {
-                        favorito: usuario.favoritos.contains(&self.itens[i].id),
-                        jogo: categoria::e_jogo(&self.itens[i], usuario),
-                        categoria: categoria::vigente(&self.itens[i], usuario).to_owned(),
-                        item: Rc::clone(&self.itens[i]),
-                    })
-                    .collect()
-            })
-            .collect();
+        let colunas = self.colunas();
+        let ladrilho = |i: usize, estrela: bool| {
+            let item = &self.itens[i];
+            let favorito = usuario.favoritos.contains(&item.id);
+            Ladrilho {
+                favorito,
+                estrela: favorito && estrela,
+                jogo: categoria::e_jogo(item, usuario),
+                categoria: categoria::vigente(item, usuario).to_owned(),
+                escolhida: usuario.categorias.contains_key(&item.id),
+                item: Rc::clone(item),
+            }
+        };
+        let fileiras = |indices: &[usize], estrela: bool| -> Vec<Fileira> {
+            indices
+                .chunks(colunas)
+                .map(|linha| Fileira::Itens(linha.iter().map(|&i| ladrilho(i, estrela)).collect()))
+                .collect()
+        };
+        let mut linhas = Vec::new();
+        // Os favoritos abrem a tela principal, desde que nada esteja sendo procurado.
+        if self.secao == Secao::Todos
+            && self.filtro.trim().is_empty()
+            && self.origem.is_none()
+            && self.categoria.is_none()
+        {
+            let todos = self
+                .itens
+                .iter()
+                .zip(&self.chaves)
+                .enumerate()
+                .map(|(i, (item, chave))| (i, &**item, chave.as_str()));
+            let limite = if colunas == 1 { 6 } else { 2 * colunas };
+            let favoritos = busca::buscar("", todos, usuario, limite);
+            if !favoritos.is_empty() {
+                linhas.push(Fileira::Titulo("Favoritos"));
+                linhas.extend(fileiras(&favoritos, false));
+                linhas.push(Fileira::Titulo("Todos os itens"));
+            }
+        }
+        linhas.extend(fileiras(&visiveis, self.secao != Secao::Favoritos));
+        self.linhas = linhas.into();
         self.revisao += 1;
     }
 
@@ -742,7 +764,7 @@ impl Biblioteca {
                 TextBox::new()
                     .element_ref(&self.campo_busca)
                     .width(360.0)
-                    .placeholder_text("Buscar apps, jogos e atalhos")
+                    .placeholder_text("Buscar")
                     .automation_name("Buscar")
                     .text(&self.filtro)
                     .on_text_changed(
@@ -755,11 +777,14 @@ impl Biblioteca {
     fn navegacao(&self, context: &ViewContext<Self>) -> View {
         let item = |secao: Secao, icone: Icon| {
             let etiqueta = secao.etiqueta();
+            // Um respiro separa o que é do usuário das categorias.
+            let acima = if secao == Secao::Jogos { 16.0 } else { 0.0 };
             KeyedView::new(
                 etiqueta.clone(),
                 NavigationViewItem::new()
                     .tag(&etiqueta)
                     .icon(icone)
+                    .margin(Thickness::new(0.0, acima, 0.0, 0.0))
                     .is_selected(self.secao == secao)
                     .content(secao.titulo()),
             )
@@ -817,54 +842,78 @@ impl Biblioteca {
     }
 
     fn cabecalho(&self, context: &ViewContext<Self>) -> View {
+        let em_ajustes = self.secao == Secao::Ajustes;
         let titulo = TextBlock::new()
             .text(self.secao.titulo())
             .font_size(28.0)
             .font_weight(FontWeight::SEMI_BOLD)
+            .max_width((self.disponivel() - 264.0).max(120.0))
             .text_trimming(TextTrimming::CharacterEllipsis)
             .automation_heading_level(AutomationHeadingLevel::Level1);
-        // O botão mostra o modo para o qual ele muda.
-        let (glifo, exibir) = match self.usuario.exibicao {
-            Exibicao::Grade => ("\u{e8fd}", "Exibir em lista"),
-            Exibicao::Lista => ("\u{f0e2}", "Exibir em grade"),
-        };
-        let acoes = StackPanel::new()
-            .grid_column(1)
-            .orientation(Orientation::Horizontal)
-            .vertical_alignment(VerticalAlignment::Center)
-            .spacing(8.0)
-            .children((
-                ProgressRing::new()
-                    .width(16.0)
-                    .height(16.0)
-                    .is_active(self.varredura.is_some()),
+        let total = TextBlock::new()
+            .text(match self.total {
+                _ if em_ajustes => String::new(),
+                0 => String::new(),
+                1 => "1 item".to_owned(),
+                n => format!("{n} itens"),
+            })
+            .opacity(0.7)
+            .vertical_alignment(VerticalAlignment::Bottom)
+            .margin(Thickness::new(0.0, 0.0, 0.0, 6.0));
+        let mut acoes: Vec<View> = vec![
+            ProgressRing::new()
+                .width(16.0)
+                .height(16.0)
+                .is_active(self.varredura.is_some())
+                .into(),
+        ];
+        if !em_ajustes {
+            // O botão mostra o modo para o qual ele muda.
+            let (glifo, exibir) = match self.usuario.exibicao {
+                Exibicao::Grade => ("\u{e8fd}", "Exibir em lista"),
+                Exibicao::Lista => ("\u{f0e2}", "Exibir em grade"),
+            };
+            let botao = |nome: &str, glifo: &str, mensagem: Mensagem| {
                 Button::new()
                     .style(ButtonStyle::Subtle)
-                    .automation_name(exibir)
-                    .is_enabled(self.secao != Secao::Ajustes)
-                    .on_click(context.message(Mensagem::AlternarExibicao))
+                    .automation_name(nome)
+                    .on_click(context.message(mensagem))
                     .content(FontIcon::new().glyph(glifo).font_size(16.0))
-                    .tooltip(exibir),
-                Button::new()
-                    .style(ButtonStyle::Subtle)
-                    .automation_name("Atualizar a lista")
-                    .is_enabled(self.varredura.is_none())
-                    .on_click(context.message(Mensagem::Varrer { refazer: false }))
-                    .content(FontIcon::new().glyph("\u{e72c}").font_size(16.0))
-                    .tooltip("Atualizar a lista"),
+            };
+            acoes.extend([
+                botao(exibir, glifo, Mensagem::AlternarExibicao).tooltip(exibir),
+                botao(
+                    "Atualizar a lista",
+                    "\u{e72c}",
+                    Mensagem::Varrer { refazer: false },
+                )
+                .is_enabled(self.varredura.is_none())
+                .tooltip("Atualizar a lista"),
                 Button::new()
                     .on_click(context.message(Mensagem::Adicionar))
-                    .content("Adicionar"),
-            ));
+                    .content("Adicionar")
+                    .into(),
+            ]);
+        }
         let mut partes: Vec<View> = vec![
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
-                .children((titulo, acoes))
+                .min_height(40.0)
+                .children((
+                    StackPanel::new()
+                        .orientation(Orientation::Horizontal)
+                        .spacing(12.0)
+                        .children((titulo, total)),
+                    StackPanel::new()
+                        .grid_column(1)
+                        .orientation(Orientation::Horizontal)
+                        .vertical_alignment(VerticalAlignment::Center)
+                        .spacing(8.0)
+                        .children(acoes),
+                ))
                 .into(),
         ];
-        if self.secao != Secao::Ajustes {
-            partes.push(self.barra(context));
-        }
+        partes.extend(self.barra(context));
         StackPanel::new()
             .spacing(8.0)
             .margin(Thickness::new(MARGEM, 16.0, MARGEM, 12.0))
@@ -872,23 +921,43 @@ impl Biblioteca {
             .into()
     }
 
-    /// Filtros por categoria e origem, classificação e contagem.
-    fn barra(&self, context: &ViewContext<Self>) -> View {
-        // As três caixas dividem a linha com a contagem em janelas estreitas.
-        let largura = ((self.disponivel() - 88.0) / 3.0).clamp(96.0, 184.0);
+    /// Filtros e classificação. Só aparece o que tem mais de uma opção na seção atual.
+    fn barra(&self, context: &ViewContext<Self>) -> Option<View> {
+        if self.secao == Secao::Ajustes || self.origens.is_empty() {
+            return None;
+        }
+        let filtrado = self.origem.is_some() || self.categoria.is_some();
+        let por_categoria =
+            !matches!(self.secao, Secao::Categoria(_)) && self.categorias_da_secao.len() > 1;
+        let por_origem = self.origens.len() > 1;
+        // Na busca vale a relevância, e "Recentes" já tem a sua ordem.
+        let por_ordem = self.secao != Secao::Recentes && self.filtro.trim().is_empty();
+
+        let caixas = [por_categoria, por_origem, por_ordem]
+            .into_iter()
+            .filter(|visivel| *visivel)
+            .count()
+            .max(1) as f64;
+        let livre = self.disponivel() - if filtrado { 128.0 } else { 0.0 };
+        let largura = ((livre - 8.0 * (caixas - 1.0)) / caixas).clamp(96.0, 184.0);
+        let curto = largura < 168.0;
+
         let mut partes = Vec::new();
-        // Dentro de uma categoria o filtro teria uma opção só.
-        if !matches!(self.secao, Secao::Categoria(_)) {
+        if por_categoria {
             let categorias = self.categorias_da_secao.clone();
-            let rotulos =
-                std::iter::once("Todas as categorias").chain(categorias.iter().map(String::as_str));
+            let todas = if curto {
+                "Categorias"
+            } else {
+                "Todas as categorias"
+            };
+            let rotulos = std::iter::once(todas).chain(categorias.iter().map(String::as_str));
             let selecionada = self
                 .categoria
                 .as_ref()
                 .and_then(|nome| categorias.iter().position(|outra| outra == nome))
                 .map_or(0, |i| i + 1);
             // A chave recria a caixa quando as opções mudam; senão, ela perderia a seleção.
-            let chave = format!("categoria:{categorias:?}");
+            let chave = format!("categoria:{curto}:{categorias:?}");
             let caixa = ComboBox::new()
                 .width(largura)
                 .automation_name("Filtrar por categoria")
@@ -905,31 +974,33 @@ impl Biblioteca {
                 })),
             ));
         }
-        let origens = self.origens.clone();
-        let rotulos =
-            std::iter::once("Todas as origens").chain(origens.iter().map(|origem| origem.rotulo()));
-        let selecionada = self
-            .origem
-            .and_then(|origem| origens.iter().position(|outra| *outra == origem))
-            .map_or(0, |i| i + 1);
-        let chave = format!("origem:{origens:?}");
-        let caixa = ComboBox::new()
-            .width(largura)
-            .automation_name("Filtrar por origem")
-            .items_source(rotulos)
-            .selected_index(selecionada);
-        partes.push(KeyedView::new(
-            chave,
-            caixa.on_selection_changed(context.callback(
-                move |indice: Option<usize>| match indice {
-                    Some(0) => Mensagem::Origem(None),
-                    Some(i) => Mensagem::Origem(origens.get(i - 1).copied()),
-                    None => Mensagem::Nada,
-                },
-            )),
-        ));
-        // Na busca vale a relevância, e "Recentes" já tem a sua ordem.
-        if self.secao != Secao::Recentes && self.filtro.trim().is_empty() {
+        if por_origem {
+            let origens = self.origens.clone();
+            let todas = if curto { "Origens" } else { "Todas as origens" };
+            let rotulos =
+                std::iter::once(todas).chain(origens.iter().map(|origem| origem.rotulo()));
+            let selecionada = self
+                .origem
+                .and_then(|origem| origens.iter().position(|outra| *outra == origem))
+                .map_or(0, |i| i + 1);
+            let chave = format!("origem:{curto}:{origens:?}");
+            let caixa = ComboBox::new()
+                .width(largura)
+                .automation_name("Filtrar por origem")
+                .items_source(rotulos)
+                .selected_index(selecionada);
+            partes.push(KeyedView::new(
+                chave,
+                caixa.on_selection_changed(context.callback(move |indice: Option<usize>| {
+                    match indice {
+                        Some(0) => Mensagem::Origem(None),
+                        Some(i) => Mensagem::Origem(origens.get(i - 1).copied()),
+                        None => Mensagem::Nada,
+                    }
+                })),
+            ));
+        }
+        if por_ordem {
             partes.push(KeyedView::new(
                 "ordem",
                 ComboBox::new()
@@ -940,21 +1011,121 @@ impl Biblioteca {
                     .on_selection_changed(context.callback(Mensagem::Ordem)),
             ));
         }
-        partes.push(KeyedView::new(
-            "total",
-            TextBlock::new()
-                .text(match self.total {
-                    1 => "1 item".to_owned(),
-                    n => format!("{n} itens"),
-                })
+        if filtrado {
+            partes.push(KeyedView::new(
+                "limpar",
+                Button::new()
+                    .style(ButtonStyle::Subtle)
+                    .on_click(context.message(Mensagem::LimparFiltros))
+                    .content("Limpar filtros"),
+            ));
+        }
+        (!partes.is_empty()).then(|| {
+            StackPanel::new()
+                .orientation(Orientation::Horizontal)
+                .spacing(8.0)
+                .keyed_children(partes)
+                .into()
+        })
+    }
+
+    /// O que dizer, e o que oferecer, quando não há nada a listar.
+    fn vazio(&self, context: &ViewContext<Self>) -> View {
+        let ver_tudo = ("Ver todos os itens", Mensagem::Secao(Some("todos".into())));
+        let adicionar = ("Adicionar", Mensagem::Adicionar);
+        let busca = self.filtro.trim();
+        let (glifo, titulo, texto, acao) = if !busca.is_empty() {
+            (
+                "\u{e721}",
+                format!("Nada encontrado para “{busca}”"),
+                "",
+                Some(("Limpar busca", Mensagem::LimparFiltro)),
+            )
+        } else if self.origem.is_some() || self.categoria.is_some() {
+            (
+                "\u{e71c}",
+                "Nenhum item com esses filtros".to_owned(),
+                "",
+                Some(("Limpar filtros", Mensagem::LimparFiltros)),
+            )
+        } else if self.varredura.is_some() && self.itens.is_empty() {
+            (
+                "\u{e721}",
+                "Procurando apps e jogos".to_owned(),
+                "Leva alguns segundos só na primeira vez",
+                None,
+            )
+        } else {
+            match self.secao {
+                Secao::Favoritos => (
+                    "\u{e734}",
+                    "Nenhum favorito ainda".to_owned(),
+                    "Passe o mouse sobre um item e clique na estrela",
+                    Some(ver_tudo),
+                ),
+                Secao::Recentes => (
+                    "\u{e823}",
+                    "Nada aberto ainda".to_owned(),
+                    "O que você abrir pelo FinLauncher aparece aqui",
+                    Some(ver_tudo),
+                ),
+                Secao::Jogos => (
+                    "\u{e7fc}",
+                    "Nenhum jogo encontrado".to_owned(),
+                    "Adicione o executável ou marque um item como jogo com o botão direito",
+                    Some(adicionar),
+                ),
+                _ => (
+                    "\u{e710}",
+                    "Nada por aqui ainda".to_owned(),
+                    "Arraste um programa, um atalho ou uma pasta para esta janela",
+                    Some(adicionar),
+                ),
+            }
+        };
+        let mut partes: Vec<View> = vec![
+            FontIcon::new()
+                .glyph(glifo)
+                .font_size(32.0)
                 .opacity(0.7)
-                .vertical_alignment(VerticalAlignment::Center),
-        ));
+                .margin(Thickness::new(0.0, 0.0, 0.0, 8.0))
+                .into(),
+            TextBlock::new()
+                .text(titulo)
+                .font_size(16.0)
+                .font_weight(FontWeight::SEMI_BOLD)
+                .text_alignment(TextAlignment::Center)
+                .text_wrapping(TextWrapping::Wrap)
+                .into(),
+        ];
+        if !texto.is_empty() {
+            partes.push(
+                TextBlock::new()
+                    .text(texto)
+                    .opacity(0.7)
+                    .text_alignment(TextAlignment::Center)
+                    .text_wrapping(TextWrapping::Wrap)
+                    .into(),
+            );
+        }
+        if let Some((rotulo, mensagem)) = acao {
+            partes.push(
+                Button::new()
+                    .margin(Thickness::new(0.0, 12.0, 0.0, 0.0))
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .on_click(context.message(mensagem))
+                    .content(rotulo)
+                    .into(),
+            );
+        }
         StackPanel::new()
-            .orientation(Orientation::Horizontal)
-            .spacing(8.0)
-            .min_height(32.0)
-            .keyed_children(partes)
+            .spacing(4.0)
+            .max_width(400.0)
+            // O centro óptico fica um pouco acima do meio.
+            .margin(Thickness::new(MARGEM, 0.0, MARGEM, 64.0))
+            .horizontal_alignment(HorizontalAlignment::Center)
+            .vertical_alignment(VerticalAlignment::Center)
+            .children(partes)
             .into()
     }
 
@@ -968,28 +1139,12 @@ impl Biblioteca {
             );
         }
         if self.linhas.is_empty() {
-            let texto = if !self.filtro.trim().is_empty() {
-                "Nenhum resultado para essa busca."
-            } else if self.origem.is_some() || self.categoria.is_some() {
-                "Nenhum item combina com esses filtros."
-            } else if self.varredura.is_some() {
-                "Procurando apps e jogos…"
-            } else {
-                self.secao.vazio()
-            };
-            return TextBlock::new()
-                .text(texto)
-                .opacity(0.7)
-                .max_width(420.0)
-                .text_alignment(TextAlignment::Center)
-                .text_wrapping(TextWrapping::Wrap)
-                .horizontal_alignment(HorizontalAlignment::Center)
-                .vertical_alignment(VerticalAlignment::Center)
-                .into();
+            return self.vazio(context);
         }
         let linhas = Rc::clone(&self.linhas);
         let categorias = Rc::clone(&self.opcoes);
         let formato = self.formato();
+        let colunas = self.colunas();
         let ao_agir = context.callback(Mensagem::Agir);
         let fonte = VirtualSource::new(
             self.revisao,
@@ -997,7 +1152,8 @@ impl Biblioteca {
             |indice| indice,
             move |indice| {
                 View::component::<Linha>(Entrada {
-                    ladrilhos: Rc::clone(&linhas[indice]),
+                    fileira: linhas[indice].clone(),
+                    colunas,
                     categorias: Rc::clone(&categorias),
                     formato,
                     ao_agir: ao_agir.clone(),

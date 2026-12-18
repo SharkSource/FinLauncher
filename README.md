@@ -8,6 +8,8 @@ Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3. Somente
 - **Categorias**: cada item é classificado sozinho pelo programa que abre (Jogos, Internet,
   Desenvolvimento, Sistema…). Para mudar ou criar uma categoria, clique com o botão direito no item.
   A lista pode ser filtrada por categoria e origem e ordenada por nome ou uso.
+- **Favoritos**: passe o mouse sobre um item e clique na estrela. Eles abrem a tela *Tudo* e a busca
+  rápida.
 - **Busca rápida**: `Ctrl + Alt + Espaço` em qualquer lugar. `Enter` abre, `Ctrl + Enter` abre como
   administrador, `Esc` fecha. O atalho pode ser trocado nos ajustes.
 

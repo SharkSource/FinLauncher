@@ -18,9 +18,10 @@ pub fn ver(
                 .horizontal_alignment(HorizontalAlignment::Left)
                 .margin(Thickness::new(24.0, 0.0, 24.0, 24.0))
                 .children((
+                    grupo("Abertura", 0.0),
                     cartao(
                         "Atalho da busca rápida",
-                        "Funciona em qualquer lugar do Windows.",
+                        "Abre a busca de qualquer lugar do Windows",
                         ComboBox::new()
                             .width(210.0)
                             .automation_name("Atalho da busca rápida")
@@ -30,25 +31,26 @@ pub fn ver(
                     ),
                     cartao(
                         "Iniciar com o Windows",
-                        "Só o residente da bandeja é carregado; a janela abre quando você pedir.",
+                        "Deixa o atalho pronto assim que você liga o computador",
                         alternador(inicia_com_windows, "Iniciar com o Windows")
                             .on_toggled(context.callback(Mensagem::IniciarComWindows)),
                     ),
                     cartao(
                         "Fechar a biblioteca ao abrir um item",
-                        "Devolve ao sistema a memória usada pela janela.",
+                        "Libera a memória da janela enquanto você usa o item",
                         alternador(
                             usuario.fechar_ao_abrir,
                             "Fechar a biblioteca ao abrir um item",
                         )
                         .on_toggled(context.callback(Mensagem::FecharAoAbrir)),
                     ),
+                    grupo("Biblioteca", 16.0),
                     cartao(
                         "Itens ocultos",
                         match ocultos {
-                            0 => "Nenhum item oculto.".to_owned(),
-                            1 => "1 item oculto.".to_owned(),
-                            n => format!("{n} itens ocultos."),
+                            0 => "Nenhum item oculto".to_owned(),
+                            1 => "1 item oculto".to_owned(),
+                            n => format!("{n} itens ocultos"),
                         },
                         Button::new()
                             .is_enabled(ocultos > 0)
@@ -57,14 +59,22 @@ pub fn ver(
                     ),
                     cartao(
                         "Ícones e capas",
-                        "Refaça as miniaturas se algum ícone estiver desatualizado.",
+                        "Recarregue se alguma imagem estiver errada",
                         Button::new()
                             .on_click(context.message(Mensagem::Varrer { refazer: true }))
-                            .content("Refazer"),
+                            .content("Recarregar"),
                     ),
                 )),
         )
         .into()
+}
+
+fn grupo(titulo: &str, acima: f64) -> TextBlock {
+    TextBlock::new()
+        .text(titulo)
+        .font_weight(FontWeight::SEMI_BOLD)
+        .margin(Thickness::new(0.0, acima, 0.0, 0.0))
+        .automation_heading_level(AutomationHeadingLevel::Level2)
 }
 
 fn alternador(ligado: bool, nome: &str) -> ToggleSwitch {
@@ -82,11 +92,13 @@ fn cartao(titulo: &str, descricao: impl AsRef<str>, controle: impl Into<View>) -
         .border_brush(ThemeBrush::CardStroke)
         .border_thickness(1.0)
         .corner_radius(4.0)
+        .min_height(68.0)
         .padding(Thickness::xy(16.0, 12.0))
         .content(
             Grid::new()
                 .columns([GridLength::STAR, GridLength::Auto])
                 .column_spacing(16.0)
+                .vertical_alignment(VerticalAlignment::Center)
                 .children((
                     StackPanel::new()
                         .vertical_alignment(VerticalAlignment::Center)

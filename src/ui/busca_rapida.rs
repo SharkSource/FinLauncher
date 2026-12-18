@@ -300,6 +300,19 @@ impl BuscaRapida {
             .automation_name(&item.nome)
             .on_click(context.message(Mensagem::Escolher(posicao)))
             .content(linha);
+        let mut camadas: Vec<View> = vec![botao.into()];
+        if posicao == self.selecionado {
+            camadas.push(
+                Border::new()
+                    .width(3.0)
+                    .height(16.0)
+                    .corner_radius(1.5)
+                    .background(ThemeBrush::Accent)
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .into(),
+            );
+        }
         let fundo = if posicao == self.selecionado {
             Color::argb(40, 128, 128, 128)
         } else {
@@ -309,7 +322,7 @@ impl BuscaRapida {
             .margin(Thickness::xy(8.0, 0.0))
             .corner_radius(4.0)
             .background(fundo)
-            .content(botao)
+            .content(Grid::new().children(camadas))
             .into()
     }
 }
