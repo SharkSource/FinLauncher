@@ -38,8 +38,24 @@ jobs:
             target/pacotes/finlauncher-*.exe
             target/pacotes/SHA256SUMS.txt
 
-  publicar:
+  instalar:
     needs: gerar
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pacotes
+          path: pacotes
+      - name: Instalar, abrir e desinstalar
+        shell: pwsh
+        run: ./ferramentas/testar-instalador.ps1 -Pacotes pacotes
+
+  publicar:
+    needs: instalar
     if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -50,8 +66,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Baixar os arquivos gerados
-        run: gh run download "$GITHUB_RUN_ID" --name pacotes --dir pacotes
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pacotes
+          path: pacotes
       - name: Publicar
         run: |
           cd pacotes
