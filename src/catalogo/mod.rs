@@ -91,6 +91,13 @@ impl Item {
         }
     }
 
+    /// Apps empacotados (com "!" no AUMID) e URLs não abrem como administrador.
+    pub fn aceita_administrador(&self) -> bool {
+        matches!(self.origem, Origem::Aplicativo | Origem::Manual)
+            && !self.alvo.contains('!')
+            && !self.alvo.contains("://")
+    }
+
     /// Item criado pelo usuário a partir de um arquivo, pasta ou URL.
     pub fn manual(nome: &str, alvo: &str) -> Option<Self> {
         let alvo = alvo.trim().trim_matches('"');

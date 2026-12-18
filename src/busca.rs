@@ -68,7 +68,7 @@ fn pontuar(consulta: &str, nome: &str) -> Option<u32> {
 
 /// Índices dos itens que combinam, do melhor para o pior.
 ///
-/// Sem consulta, devolve só os favoritos, com os mais usados primeiro.
+/// Sem consulta, devolve só os favoritos, na ordem do usuário.
 pub fn buscar<'a>(
     consulta: &str,
     itens: impl IntoIterator<Item = (usize, &'a Item, &'a str)>,
@@ -80,11 +80,12 @@ pub fn buscar<'a>(
         .into_iter()
         .filter(|(_, item, _)| !usuario.ocultos.contains(&item.id))
         .filter_map(|(indice, item, nome)| {
-            let usos = usuario.usos.get(&item.id).map_or(0, |uso| uso.vezes);
-            let favorito = u32::from(usuario.favoritos.contains(&item.id));
+            let favorito = usuario.favoritos.iter().position(|id| *id == item.id);
             if consulta.is_empty() {
-                return (favorito > 0).then_some((usos, 0, indice));
+                return favorito.map(|posicao| (0, posicao, indice));
             }
+            let usos = usuario.usos.get(&item.id).map_or(0, |uso| uso.vezes);
+            let favorito = u32::from(favorito.is_some());
             let base = pontuar(&consulta, nome)?;
             // O uso desempata dentro de uma faixa, mas não supera uma combinação melhor.
             Some((base + usos.min(60) + favorito * 30, nome.len(), indice))
@@ -95,6 +96,22 @@ pub fn buscar<'a>(
     });
     achados.truncate(limite);
     achados.into_iter().map(|(_, _, indice)| indice).collect()
+}
+
+/// Índices dos itens já abertos, dos mais usados aos menos.
+pub fn mais_usados(itens: &[Item], usuario: &Usuario, limite: usize) -> Vec<usize> {
+    let mut usados: Vec<_> = itens
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| !usuario.ocultos.contains(&item.id))
+        .filter_map(|(indice, item)| {
+            let uso = usuario.usos.get(&item.id)?;
+            Some((std::cmp::Reverse((uso.vezes, uso.ultimo)), indice))
+        })
+        .collect();
+    usados.sort_unstable();
+    usados.truncate(limite);
+    usados.into_iter().map(|(_, indice)| indice).collect()
 }
 
 #[cfg(test)]
@@ -148,13 +165,27 @@ mod testes {
         for (id, vezes) in [("manual:usado", 900), ("manual:fav b", 3)] {
             usuario.usos.insert(id.into(), Uso { vezes, ultimo: 1 });
         }
-        usuario.favoritos = ["manual:fav a".into(), "manual:fav b".into()].into();
+        usuario.favoritos = vec!["manual:fav b".into(), "manual:fav a".into()];
         assert_eq!(
             procurar("", &["Fav A", "Nunca", "Usado", "Fav B"], &usuario),
             ["Fav B", "Fav A"]
         );
         usuario.favoritos.clear();
         assert!(procurar("", &["Fav A", "Usado"], &usuario).is_empty());
+    }
+
+    #[test]
+    fn mais_usados_sem_os_ocultos_nem_os_nunca_abertos() {
+        let itens = ["A", "Nunca", "B", "Oculto", "C"].map(|n| Item::manual(n, n).unwrap());
+        let mut usuario = Usuario::default();
+        for (id, vezes, ultimo) in [("a", 2, 1), ("b", 2, 9), ("oculto", 99, 1), ("c", 5, 1)] {
+            usuario
+                .usos
+                .insert(format!("manual:{id}"), Uso { vezes, ultimo });
+        }
+        usuario.ocultos.insert("manual:oculto".into());
+        assert_eq!(mais_usados(&itens, &usuario, 9), [4, 2, 0]);
+        assert_eq!(mais_usados(&itens, &usuario, 1), [4]);
     }
 
     #[test]

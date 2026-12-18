@@ -58,7 +58,8 @@ pub struct Usuario {
     pub ordem: Ordem,
     pub exibicao: Exibicao,
     pub janela: Option<Janela>,
-    pub favoritos: BTreeSet<String>,
+    /// Na ordem em que aparecem.
+    pub favoritos: Vec<String>,
     /// Itens de fora das lojas que o usuário marcou como jogo.
     pub jogos: BTreeSet<String>,
     pub ocultos: BTreeSet<String>,
@@ -77,7 +78,7 @@ impl Default for Usuario {
             ordem: Ordem::default(),
             exibicao: Exibicao::default(),
             janela: None,
-            favoritos: BTreeSet::new(),
+            favoritos: Vec::new(),
             jogos: BTreeSet::new(),
             ocultos: BTreeSet::new(),
             categorias: BTreeMap::new(),
@@ -91,6 +92,34 @@ impl Default for Usuario {
 impl Usuario {
     pub fn registrar_uso(&mut self, id: &str) {
         self.usos.entry(id.to_owned()).or_default().registrar();
+    }
+
+    /// Os novos entram no fim, para os outros não mudarem de lugar.
+    pub fn alternar_favorito(&mut self, id: &str) {
+        let antes = self.favoritos.len();
+        self.favoritos.retain(|outro| outro != id);
+        if self.favoritos.len() == antes {
+            self.favoritos.push(id.to_owned());
+        }
+    }
+
+    /// Troca de lugar com o vizinho, sem contar os que não aparecem: ocultos ou desinstalados.
+    pub fn mover_favorito(&mut self, id: &str, adiante: bool, existe: impl Fn(&str) -> bool) {
+        let Some(posicao) = self.favoritos.iter().position(|outro| outro == id) else {
+            return;
+        };
+        let aparece = |&i: &usize| {
+            let outro = &self.favoritos[i];
+            !self.ocultos.contains(outro) && existe(outro)
+        };
+        let vizinho = if adiante {
+            (posicao + 1..self.favoritos.len()).find(aparece)
+        } else {
+            (0..posicao).rev().find(aparece)
+        };
+        if let Some(vizinho) = vizinho {
+            self.favoritos.swap(posicao, vizinho);
+        }
     }
 
     pub fn registrar_uso_de_arquivo(&mut self, caminho: &str) {
@@ -295,7 +324,7 @@ mod testes {
         let pasta = pasta_de_teste("ocupado");
         let arquivo = pasta.join("usuario.json");
         alterar_arquivo(&arquivo, |usuario| {
-            usuario.favoritos.insert("a".into());
+            usuario.alternar_favorito("a");
         });
         let original = fs::read(&arquivo).unwrap();
         // Outro programa com o arquivo aberto, sem compartilhar a leitura.
@@ -363,7 +392,26 @@ mod testes {
     fn campos_ausentes_usam_o_padrao() {
         let usuario: Usuario = serde_json::from_str(r#"{"favoritos":["x"]}"#).unwrap();
         assert!(usuario.fechar_ao_abrir);
-        assert!(usuario.favoritos.contains("x"));
+        assert_eq!(usuario.favoritos, ["x"]);
+    }
+
+    #[test]
+    fn favoritos_mantem_a_ordem_escolhida() {
+        let mut usuario = Usuario::default();
+        for id in ["c", "sumiu", "a", "oculto", "b"] {
+            usuario.alternar_favorito(id);
+        }
+        usuario.ocultos.insert("oculto".into());
+        let existe = |id: &str| id != "sumiu";
+        usuario.mover_favorito("b", false, existe);
+        assert_eq!(usuario.favoritos, ["c", "sumiu", "b", "oculto", "a"]);
+        usuario.mover_favorito("c", true, existe);
+        assert_eq!(usuario.favoritos, ["b", "sumiu", "c", "oculto", "a"]);
+        // Nas pontas, nada muda.
+        usuario.mover_favorito("b", false, existe);
+        usuario.mover_favorito("a", true, existe);
+        usuario.alternar_favorito("sumiu");
+        assert_eq!(usuario.favoritos, ["b", "c", "oculto", "a"]);
     }
 
     #[test]

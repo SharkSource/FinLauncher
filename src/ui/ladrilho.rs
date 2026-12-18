@@ -15,6 +15,7 @@ pub enum Acao {
     Abrir,
     AbrirComoAdministrador,
     AlternarFavorito,
+    MoverFavorito { adiante: bool },
     AlternarJogo,
     Ocultar,
     MostrarNoExplorer,
@@ -56,6 +57,8 @@ impl Formato {
 pub struct Ladrilho {
     pub item: Rc<Item>,
     pub favorito: bool,
+    /// Se há vizinhos antes e depois com quem trocar de lugar.
+    pub vizinhos: [bool; 2],
     /// Mostra a estrela mesmo sem o mouse em cima.
     pub estrela: bool,
     pub jogo: bool,
@@ -181,7 +184,13 @@ impl Linha {
             .on_pointer_entered(context.callback(move |_: PointerEventInfo| Evento::Entrou(indice)))
             .on_pointer_exited(context.callback(move |_: PointerEventInfo| Evento::Saiu(indice)))
             .content(Grid::new().children(camadas))
-            .menu(menu(indice, ladrilho, &entrada.categorias, context))
+            .menu(menu(
+                indice,
+                ladrilho,
+                entrada.formato,
+                &entrada.categorias,
+                context,
+            ))
     }
 }
 
@@ -307,16 +316,13 @@ fn ladrilho_da_grade(ladrilho: &Ladrilho, formato: Formato) -> Button {
 fn menu(
     indice: usize,
     ladrilho: &Ladrilho,
+    formato: Formato,
     categorias: &Rc<[String]>,
     context: &ViewContext<Linha>,
 ) -> Menu {
     let item = &*ladrilho.item;
     let mut opcoes = vec![MenuItem::item("abrir", "Abrir")];
-    // Apps empacotados (com "!" no AUMID) e URLs não aceitam elevação.
-    let elevavel = matches!(item.origem, Origem::Aplicativo | Origem::Manual)
-        && !item.alvo.contains('!')
-        && !item.alvo.contains("://");
-    if elevavel {
+    if item.aceita_administrador() {
         opcoes.push(MenuItem::item("admin", "Executar como administrador"));
     }
     if item.caminho().is_some() {
@@ -331,6 +337,16 @@ fn menu(
             "Adicionar aos favoritos"
         },
     ));
+    let [antes, depois] = match formato {
+        Formato::Lista { .. } => ["Mover para cima", "Mover para baixo"],
+        _ => ["Mover para a esquerda", "Mover para a direita"],
+    };
+    if ladrilho.vizinhos[0] {
+        opcoes.push(MenuItem::item("antes", antes));
+    }
+    if ladrilho.vizinhos[1] {
+        opcoes.push(MenuItem::item("depois", depois));
+    }
     if !item.origem.e_jogo() {
         opcoes.push(MenuItem::item(
             "jogo",
@@ -371,6 +387,8 @@ fn menu(
                 "admin" => Acao::AbrirComoAdministrador,
                 "explorer" => Acao::MostrarNoExplorer,
                 "favorito" => Acao::AlternarFavorito,
+                "antes" => Acao::MoverFavorito { adiante: false },
+                "depois" => Acao::MoverFavorito { adiante: true },
                 "jogo" => Acao::AlternarJogo,
                 "ocultar" => Acao::Ocultar,
                 "remover" => Acao::Remover,

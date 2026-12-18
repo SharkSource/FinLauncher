@@ -572,11 +572,13 @@ impl Biblioteca {
                 return;
             }
             Acao::AlternarFavorito => {
-                self.usuario = dados::alterar(|usuario| {
-                    if !usuario.favoritos.remove(&id) {
-                        usuario.favoritos.insert(id);
-                    }
-                });
+                self.usuario = dados::alterar(|usuario| usuario.alternar_favorito(&id));
+            }
+            Acao::MoverFavorito { adiante } => {
+                let existe = |id: &str| self.itens.iter().any(|item| item.id == id);
+                let usuario =
+                    dados::alterar(|usuario| usuario.mover_favorito(&id, adiante, existe));
+                self.usuario = usuario;
             }
             Acao::AlternarJogo => {
                 self.usuario = dados::alterar(|usuario| categoria::alternar_jogo(&item, usuario));
@@ -599,7 +601,7 @@ impl Biblioteca {
             Acao::Remover => {
                 self.usuario = dados::alterar(|usuario| {
                     usuario.manuais.retain(|item| item.id != id);
-                    usuario.favoritos.remove(&id);
+                    usuario.favoritos.retain(|outro| *outro != id);
                     usuario.jogos.remove(&id);
                     usuario.categorias.remove(&id);
                     usuario.usos.remove(&id);
@@ -728,6 +730,7 @@ impl Biblioteca {
             let favorito = usuario.favoritos.contains(&item.id);
             Ladrilho {
                 favorito,
+                vizinhos: [false; 2],
                 estrela: favorito && estrela,
                 jogo: categoria::e_jogo(item, usuario),
                 categoria: categoria::vigente(item, usuario).to_owned(),
@@ -758,7 +761,20 @@ impl Biblioteca {
             let favoritos = busca::buscar("", todos, usuario, limite);
             if !favoritos.is_empty() {
                 linhas.push(Fileira::Titulo("Favoritos"));
-                linhas.extend(fileiras(&favoritos, false));
+                let ultimo = favoritos.len() - 1;
+                let ladrilhos: Vec<Ladrilho> = favoritos
+                    .iter()
+                    .enumerate()
+                    .map(|(posicao, &i)| Ladrilho {
+                        vizinhos: [posicao > 0, posicao < ultimo],
+                        ..ladrilho(i, false)
+                    })
+                    .collect();
+                linhas.extend(
+                    ladrilhos
+                        .chunks(colunas)
+                        .map(|fileira| Fileira::Itens(fileira.into())),
+                );
                 linhas.push(Fileira::Titulo("Todos os itens"));
             }
         }

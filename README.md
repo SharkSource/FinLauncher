@@ -15,7 +15,8 @@ Lançador leve de apps, jogos e atalhos para Windows, em Rust e WinUI 3, em 64 e
   Desenvolvimento, Sistema…). Para mudar ou criar uma categoria, clique com o botão direito no item.
   A lista pode ser filtrada por categoria e origem e ordenada por nome ou uso.
 - **Favoritos**: passe o mouse sobre um item e clique na estrela. Eles abrem a tela *Tudo* e a busca
-  rápida, onde ficam lado a lado: as setas escolhem e `Enter` abre.
+  rápida, onde ficam lado a lado: as setas escolhem, `Enter` abre, e `Ctrl + 1` a `Ctrl + 9` abrem direto.
+  Para mudar a ordem, clique com o botão direito.
 - **Busca rápida**: `Ctrl + Alt + Espaço` em qualquer lugar. `Enter` abre, `Ctrl + Enter` abre como
   administrador, `Esc` fecha. O atalho pode ser trocado nos ajustes.
 - **Arquivos**: a busca rápida também encontra arquivos e pastas pelo nome, em todos os discos do

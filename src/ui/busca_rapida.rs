@@ -16,11 +16,12 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
 };
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongW, PostMessageW,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow,
+    GWL_EXSTYLE, GWL_STYLE, GetClientRect, GetCursorPos, GetWindowLongW, GetWindowThreadProcessId,
+    PostMessageW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetForegroundWindow,
     SetWindowLongW, SetWindowPos, WA_INACTIVE, WM_ACTIVATE, WM_CLOSE, WS_CAPTION, WS_EX_TOOLWINDOW,
     WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
 };
@@ -29,13 +30,17 @@ use windows_reactor::*;
 const LARGURA: f64 = 640.0;
 const ALTURA_CAMPO: f64 = 64.0;
 const ALTURA_RESULTADO: f64 = 52.0;
+/// Sob um recado; sob os resultados, o rodapé traz as teclas do selecionado.
 const RODAPE: f64 = 8.0;
+const RODAPE_COM_TECLAS: f64 = 32.0;
 const LIMITE: usize = 8;
 const LIMITE_DE_ITENS: usize = 7;
 /// Favoritos lado a lado, em até duas fileiras.
 const COLUNAS: usize = 6;
 const LIMITE_DE_FAVORITOS: usize = 2 * COLUNAS;
 const LADO_DO_FAVORITO: f64 = 104.0;
+/// A partir daqui o nome pode não caber em duas linhas, e uma dica o mostra inteiro.
+const NOME_LONGO: usize = 20;
 /// Linhas garantidas aos arquivos, quando há.
 const VAGAS_DE_ARQUIVOS: usize = 4;
 const VALIDADE_DO_CATALOGO: Duration = Duration::from_secs(10 * 60);
@@ -57,6 +62,10 @@ enum Mensagem {
         alternativa: bool,
     },
     Escolher(usize),
+    /// O resultado vai inteiro, e não a posição: a lista pode mudar com o menu aberto.
+    Menu(Escolhido, Opcao),
+    /// Posição do favorito, com Ctrl + número.
+    AbrirFavorito(usize),
     Fechar,
     Varrido(Vec<Item>),
     /// As listas de arquivos e, se ainda há discos sendo listados, por onde esperar o próximo.
@@ -75,8 +84,18 @@ enum Resultado {
     Arquivo(Achado),
 }
 
+/// O que o menu de um resultado oferece.
+#[derive(Clone, Copy)]
+enum Opcao {
+    Abrir,
+    Administrador,
+    MostrarNoExplorador,
+    AlternarFavorito,
+    MoverFavorito { adiante: bool },
+}
+
 /// O que identifica um resultado quando a lista é refeita.
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum Escolhido {
     Item(String),
     Outro(Resultado),
@@ -164,6 +183,18 @@ impl Component for BuscaRapida {
                 self.abrir(self.selecionado, alternativa, context);
             }
             Mensagem::Escolher(indice) => self.abrir(indice, false, context),
+            Mensagem::AbrirFavorito(indice) => {
+                if self.mostra_favoritos() {
+                    self.abrir(indice, false, context);
+                }
+            }
+            Mensagem::Menu(alvo, opcao) => {
+                let alvo = Some(alvo);
+                let posicao = (0..self.resultados.len()).find(|&i| self.escolhido(i) == alvo);
+                if let Some(posicao) = posicao {
+                    self.atender(posicao, opcao, context);
+                }
+            }
             Mensagem::Fechar => {
                 let _ = context.close_window();
             }
@@ -203,8 +234,13 @@ impl Component for BuscaRapida {
             None => total as f64 * ALTURA_RESULTADO,
         };
         let mut altura = ALTURA_CAMPO;
+        let teclas = self.teclas();
         if conteudo > 0.0 {
-            altura += conteudo + RODAPE;
+            altura += conteudo;
+            altura += match teclas {
+                Some(_) => RODAPE_COM_TECLAS,
+                None => RODAPE,
+            };
         }
         let mut aparencia = WindowVisuals::new()
             .backdrop(SystemBackdrop::Acrylic)
@@ -224,7 +260,7 @@ impl Component for BuscaRapida {
         });
 
         let context = &*context;
-        let lista: Vec<View> = match recado {
+        let mut lista: Vec<View> = match recado {
             Some(recado) => vec![
                 TextBlock::new()
                     .text(recado)
@@ -245,9 +281,36 @@ impl Component for BuscaRapida {
                 .map(|(i, resultado)| self.linha(i, resultado, context))
                 .collect(),
         };
+        if let Some(teclas) = teclas {
+            lista.push(
+                Border::new()
+                    .height(RODAPE_COM_TECLAS)
+                    .content(
+                        TextBlock::new()
+                            .text(teclas)
+                            .font_size(12.0)
+                            .opacity(0.6)
+                            .margin(Thickness::xy(20.0, 0.0))
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .text_trimming(TextTrimming::CharacterEllipsis),
+                    )
+                    .into(),
+            );
+        }
+        let mostra_favoritos = self.mostra_favoritos();
         let sender = context.sender();
         Border::new()
             .on_preview_key_down(RoutedCallback::new(move |tecla: KeyEventInfo| {
+                // Só Ctrl: com AltGr, os números são caracteres.
+                if mostra_favoritos
+                    && tecla.modifiers == InputModifiers::CONTROL
+                    && let Some(posicao) = numero(tecla.key)
+                {
+                    if !tecla.status.was_down {
+                        let _ = sender.send(Mensagem::AbrirFavorito(posicao));
+                    }
+                    return true;
+                }
                 let mensagem = match tecla.key {
                     // Sem texto, o campo não precisa das setas laterais.
                     VirtualKey::RIGHT if em_grade => Mensagem::Mover(1),
@@ -386,7 +449,7 @@ impl BuscaRapida {
         };
     }
 
-    /// Sem texto, a lista são os favoritos.
+    /// Sem texto, a lista são os favoritos ou, na falta deles, os mais usados.
     fn sem_texto(&self) -> bool {
         self.texto.trim().is_empty()
     }
@@ -403,8 +466,11 @@ impl BuscaRapida {
 
     fn combinar(&self, minimo: usize) -> Vec<Resultado> {
         if self.sem_texto() {
-            let favoritos = self.itens_que_combinam(LIMITE_DE_FAVORITOS);
-            return favoritos.into_iter().map(Resultado::Item).collect();
+            let mut itens = self.itens_que_combinam(LIMITE_DE_FAVORITOS);
+            if itens.is_empty() {
+                itens = busca::mais_usados(&self.itens, &self.usuario, COLUNAS);
+            }
+            return itens.into_iter().map(Resultado::Item).collect();
         }
         let mut resultados: Vec<_> = conta::calcular(&self.texto)
             .map(Resultado::Conta)
@@ -438,17 +504,143 @@ impl BuscaRapida {
     fn recado(&self) -> Option<&str> {
         if self.erro.is_some() {
             self.erro.as_deref()
-        } else if self.sem_texto()
-            || !self.resultados.is_empty()
-            || comando_ou_web(&self.texto).is_some()
-        {
+        } else if !self.resultados.is_empty() || comando_ou_web(&self.texto).is_some() {
             None
         } else if self.varredura.is_some() {
             Some("Procurando apps e jogos…")
+        } else if self.sem_texto() {
+            Some("Digite para buscar. O botão direito em um item o adiciona aos favoritos")
         } else if self.listando {
             Some("Procurando arquivos…")
         } else {
             Some("Nenhum resultado. Comece com / para um comando ou com ? para pesquisar no Google")
+        }
+    }
+
+    fn mostra_favoritos(&self) -> bool {
+        self.sem_texto()
+            && self.resultados.first().is_some_and(|primeiro| {
+                matches!(primeiro, Resultado::Item(i) if self.e_favorito(&self.itens[*i]))
+            })
+    }
+
+    fn e_favorito(&self, item: &Item) -> bool {
+        self.usuario.favoritos.contains(&item.id)
+    }
+
+    /// O que as teclas fazem com o resultado selecionado.
+    fn teclas(&self) -> Option<&'static str> {
+        if self.recado().is_some() {
+            return None;
+        }
+        Some(match self.resultados.get(self.selecionado)? {
+            Resultado::Comando(_) => "Enter executa  ·  Ctrl + Enter como administrador",
+            Resultado::Web(_) => "Enter abre no navegador",
+            Resultado::Conta(_) => "Enter copia o resultado",
+            Resultado::Item(indice) => {
+                let administrador = self.itens[*indice].aceita_administrador();
+                match (self.sem_texto(), self.mostra_favoritos(), administrador) {
+                    (true, false, _) => {
+                        "Mais usados  ·  Enter abre  ·  Botão direito adiciona aos favoritos"
+                    }
+                    (true, true, true) => {
+                        "Enter abre  ·  Ctrl + Enter como administrador  ·  Ctrl + número abre direto"
+                    }
+                    (true, true, false) => "Enter abre  ·  Ctrl + número abre direto",
+                    (false, _, true) => "Enter abre  ·  Ctrl + Enter como administrador",
+                    (false, _, false) => "Enter abre",
+                }
+            }
+            Resultado::Acao(acao) if self.confirmando == Some(*acao) => {
+                "Enter confirma  ·  Esc cancela"
+            }
+            Resultado::Acao(_) => "Enter executa",
+            Resultado::Arquivo(_) => "Enter abre  ·  Ctrl + Enter mostra no Explorador",
+        })
+    }
+
+    fn menu(&self, posicao: usize, context: &ViewContext<Self>) -> Option<Menu> {
+        let mut opcoes = vec![MenuItem::item("abrir", "Abrir")];
+        match self.resultados.get(posicao)? {
+            Resultado::Item(indice) => {
+                let item = &self.itens[*indice];
+                if item.aceita_administrador() {
+                    opcoes.push(MenuItem::item("admin", "Executar como administrador"));
+                }
+                if item.caminho().is_some() {
+                    opcoes.push(MenuItem::item("explorador", "Mostrar no Explorador"));
+                }
+                opcoes.push(MenuItem::separator("s1"));
+                let favorito = if self.e_favorito(item) {
+                    "Remover dos favoritos"
+                } else {
+                    "Adicionar aos favoritos"
+                };
+                opcoes.push(MenuItem::item("favorito", favorito));
+                if self.mostra_favoritos() {
+                    if posicao > 0 {
+                        opcoes.push(MenuItem::item("antes", "Mover para a esquerda"));
+                    }
+                    if posicao + 1 < self.resultados.len() {
+                        opcoes.push(MenuItem::item("depois", "Mover para a direita"));
+                    }
+                }
+            }
+            Resultado::Arquivo(_) => {
+                opcoes.push(MenuItem::item("explorador", "Mostrar no Explorador"));
+            }
+            _ => return None,
+        }
+        let alvo = self.escolhido(posicao)?;
+        Some(Menu::new(
+            opcoes,
+            context.callback(move |chave: Key| {
+                let opcao = match chave.as_str().unwrap_or_default() {
+                    "admin" => Opcao::Administrador,
+                    "explorador" => Opcao::MostrarNoExplorador,
+                    "favorito" => Opcao::AlternarFavorito,
+                    "antes" => Opcao::MoverFavorito { adiante: false },
+                    "depois" => Opcao::MoverFavorito { adiante: true },
+                    _ => Opcao::Abrir,
+                };
+                Mensagem::Menu(alvo.clone(), opcao)
+            }),
+        ))
+    }
+
+    fn atender(&mut self, posicao: usize, opcao: Opcao, context: &ComponentContext<Self>) {
+        let item = match self.resultados.get(posicao) {
+            Some(Resultado::Item(indice)) => Some(self.itens[*indice].clone()),
+            _ => None,
+        };
+        match (opcao, item) {
+            (Opcao::Abrir, _) => self.abrir(posicao, false, context),
+            // Em arquivos, o Ctrl + Enter é mostrar no Explorador.
+            (Opcao::Administrador, _) | (Opcao::MostrarNoExplorador, None) => {
+                self.abrir(posicao, true, context);
+            }
+            (Opcao::MostrarNoExplorador, Some(item)) => {
+                if let Some(caminho) = item.caminho() {
+                    match abrir::mostrar_no_explorer(caminho) {
+                        Ok(()) => {
+                            let _ = context.close_window();
+                        }
+                        Err(erro) => self.erro = Some(format!("{}: {}", item.nome, erro.message())),
+                    }
+                }
+            }
+            (Opcao::AlternarFavorito, Some(item)) => {
+                self.usuario = dados::alterar(|usuario| usuario.alternar_favorito(&item.id));
+                self.manter_escolha(Self::procurar);
+            }
+            (Opcao::MoverFavorito { adiante }, Some(item)) => {
+                let existe = |id: &str| self.itens.iter().any(|item| item.id == id);
+                let usuario =
+                    dados::alterar(|usuario| usuario.mover_favorito(&item.id, adiante, existe));
+                self.usuario = usuario;
+                self.manter_escolha(Self::procurar);
+            }
+            (Opcao::AlternarFavorito | Opcao::MoverFavorito { .. }, None) => {}
         }
     }
 
@@ -571,10 +763,26 @@ impl BuscaRapida {
             .automation_name(&item.nome)
             .on_click(context.message(Mensagem::Escolher(posicao)))
             .content(conteudo);
-        let mut camadas: Vec<View> = vec![botao.into()];
+        let mut camadas: Vec<View> = vec![if item.nome.chars().count() > NOME_LONGO {
+            botao.tooltip(&item.nome)
+        } else {
+            botao.into()
+        }];
+        if posicao < 9 && self.mostra_favoritos() {
+            camadas.push(
+                TextBlock::new()
+                    .text((posicao + 1).to_string())
+                    .font_size(11.0)
+                    .opacity(0.5)
+                    .margin(Thickness::new(8.0, 4.0, 0.0, 0.0))
+                    .horizontal_alignment(HorizontalAlignment::Left)
+                    .vertical_alignment(VerticalAlignment::Top)
+                    .into(),
+            );
+        }
         if posicao == self.selecionado {
             camadas.push(
-                marca()
+                marca(ThemeBrush::Accent)
                     .width(16.0)
                     .height(3.0)
                     .horizontal_alignment(HorizontalAlignment::Center)
@@ -582,19 +790,29 @@ impl BuscaRapida {
                     .into(),
             );
         }
-        Border::new()
+        let borda = Border::new()
             .grid_column(coluna as i32)
             .corner_radius(4.0)
             .background(self.fundo(posicao))
-            .content(Grid::new().children(camadas))
-            .into()
+            .content(Grid::new().children(camadas));
+        self.com_menu(borda, posicao, context)
     }
 
-    fn fundo(&self, posicao: usize) -> Color {
-        if posicao == self.selecionado {
-            Color::argb(40, 128, 128, 128)
+    /// O menu fica na borda: em um botão, ele abriria com o clique esquerdo.
+    fn com_menu(&self, borda: Border, posicao: usize, context: &ViewContext<Self>) -> View {
+        match self.menu(posicao, context) {
+            Some(menu) => borda.menu(menu),
+            None => borda.into(),
+        }
+    }
+
+    fn fundo(&self, posicao: usize) -> Brush {
+        if posicao != self.selecionado {
+            Color::transparent().into()
+        } else if self.confirmando.is_some() {
+            ThemeBrush::SystemCriticalBackground.into()
         } else {
-            Color::transparent()
+            Color::argb(40, 128, 128, 128).into()
         }
     }
 
@@ -652,6 +870,20 @@ impl BuscaRapida {
                 (imagem, arquivo.nome.clone(), resumir(&arquivo.pasta))
             }
         };
+        let alerta = self.confirmando.is_some() && posicao == self.selecionado;
+        let mut rotulo = TextBlock::new()
+            .grid_column(2)
+            .text(rotulo)
+            .font_size(12.0)
+            .max_width(260.0)
+            .text_trimming(TextTrimming::CharacterEllipsis)
+            .opacity(if alerta { 1.0 } else { 0.6 })
+            .vertical_alignment(VerticalAlignment::Center);
+        if alerta {
+            rotulo = rotulo
+                .foreground(ThemeBrush::SystemCritical)
+                .font_weight(FontWeight::SEMI_BOLD);
+        }
         let linha = Grid::new()
             .columns([GridLength::Pixel(32.0), GridLength::STAR, GridLength::Auto])
             .column_spacing(12.0)
@@ -662,14 +894,7 @@ impl BuscaRapida {
                     .text(&nome)
                     .vertical_alignment(VerticalAlignment::Center)
                     .text_trimming(TextTrimming::CharacterEllipsis),
-                TextBlock::new()
-                    .grid_column(2)
-                    .text(rotulo)
-                    .font_size(12.0)
-                    .max_width(260.0)
-                    .text_trimming(TextTrimming::CharacterEllipsis)
-                    .opacity(0.6)
-                    .vertical_alignment(VerticalAlignment::Center),
+                rotulo,
             ));
         let botao = Button::new()
             .style(ButtonStyle::Subtle)
@@ -680,31 +905,46 @@ impl BuscaRapida {
             .automation_name(nome)
             .on_click(context.message(Mensagem::Escolher(posicao)))
             .content(linha);
-        let mut camadas: Vec<View> = vec![botao.into()];
+        let mut camadas: Vec<View> = vec![match resultado {
+            Resultado::Arquivo(arquivo) if resumir(&arquivo.pasta) != arquivo.pasta => {
+                botao.tooltip(arquivo.caminho().to_string_lossy())
+            }
+            _ => botao.into(),
+        }];
         if posicao == self.selecionado {
             camadas.push(
-                marca()
-                    .width(3.0)
-                    .height(16.0)
-                    .horizontal_alignment(HorizontalAlignment::Left)
-                    .vertical_alignment(VerticalAlignment::Center)
-                    .into(),
+                marca(if alerta {
+                    ThemeBrush::SystemCritical
+                } else {
+                    ThemeBrush::Accent
+                })
+                .width(3.0)
+                .height(16.0)
+                .horizontal_alignment(HorizontalAlignment::Left)
+                .vertical_alignment(VerticalAlignment::Center)
+                .into(),
             );
         }
-        Border::new()
+        let borda = Border::new()
             .margin(Thickness::xy(8.0, 0.0))
             .corner_radius(4.0)
             .background(self.fundo(posicao))
-            .content(Grid::new().children(camadas))
-            .into()
+            .content(Grid::new().children(camadas));
+        self.com_menu(borda, posicao, context)
     }
 }
 
 /// O traço que indica o resultado selecionado.
-fn marca() -> Border {
-    Border::new()
-        .corner_radius(1.5)
-        .background(ThemeBrush::Accent)
+fn marca(cor: ThemeBrush) -> Border {
+    Border::new().corner_radius(1.5).background(cor)
+}
+
+/// A posição indicada pelas teclas de 1 a 9, inclusive as do teclado numérico.
+fn numero(tecla: VirtualKey) -> Option<usize> {
+    match tecla.0 {
+        codigo @ (0x31..=0x39 | 0x61..=0x69) => Some((codigo & 0xf) as usize - 1),
+        _ => None,
+    }
 }
 
 /// A mesma coluna na outra fileira ou, se ela for mais curta, o último favorito.
@@ -825,7 +1065,9 @@ extern "system" fn ao_perder_foco(
     _: usize,
 ) -> LRESULT {
     unsafe {
-        if mensagem == WM_ACTIVATE && (w.0 & 0xffff) as u32 == WA_INACTIVE {
+        // O menu de um resultado é outra janela desta mesma thread, e não uma saída da busca.
+        let saiu = || GetWindowThreadProcessId(HWND(l.0 as _), None) != GetCurrentThreadId();
+        if mensagem == WM_ACTIVATE && (w.0 & 0xffff) as u32 == WA_INACTIVE && saiu() {
             let _ = PostMessageW(Some(janela), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
         DefSubclassProc(janela, mensagem, w, l)
@@ -834,7 +1076,16 @@ extern "system" fn ao_perder_foco(
 
 #[cfg(test)]
 mod testes {
-    use super::{outra_fileira, resumir};
+    use super::{numero, outra_fileira, resumir};
+    use windows_reactor::VirtualKey;
+
+    #[test]
+    fn numeros_indicam_o_favorito() {
+        assert_eq!(numero(VirtualKey(0x31)), Some(0));
+        assert_eq!(numero(VirtualKey(0x69)), Some(8));
+        assert_eq!(numero(VirtualKey(0x30)), None);
+        assert_eq!(numero(VirtualKey::ENTER), None);
+    }
 
     #[test]
     fn as_setas_trocam_de_fileira() {
