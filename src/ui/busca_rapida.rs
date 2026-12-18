@@ -32,6 +32,10 @@ const ALTURA_RESULTADO: f64 = 52.0;
 const RODAPE: f64 = 8.0;
 const LIMITE: usize = 8;
 const LIMITE_DE_ITENS: usize = 7;
+/// Favoritos lado a lado, em até duas fileiras.
+const COLUNAS: usize = 6;
+const LIMITE_DE_FAVORITOS: usize = 2 * COLUNAS;
+const LADO_DO_FAVORITO: f64 = 104.0;
 /// Linhas garantidas aos arquivos, quando há.
 const VAGAS_DE_ARQUIVOS: usize = 4;
 const VALIDADE_DO_CATALOGO: Duration = Duration::from_secs(10 * 60);
@@ -47,6 +51,8 @@ enum Mensagem {
     Nada,
     Texto(String),
     Mover(isize),
+    /// De uma fileira de favoritos para a outra.
+    TrocarFileira,
     Confirmar {
         alternativa: bool,
     },
@@ -151,6 +157,9 @@ impl Component for BuscaRapida {
                         (self.selecionado as isize + passo).rem_euclid(total) as usize;
                 }
             }
+            Mensagem::TrocarFileira => {
+                self.selecionado = outra_fileira(self.selecionado, self.resultados.len());
+            }
             Mensagem::Confirmar { alternativa } => {
                 self.abrir(self.selecionado, alternativa, context);
             }
@@ -186,13 +195,16 @@ impl Component for BuscaRapida {
 
     fn view(&self, posicao: &Self::Input, context: &mut ViewContext<Self>) -> View {
         let recado = self.recado();
-        let linhas = match recado {
-            Some(_) => 1,
-            None => self.resultados.len(),
+        let em_grade = recado.is_none() && self.sem_texto();
+        let total = self.resultados.len();
+        let conteudo = match recado {
+            Some(_) => ALTURA_RESULTADO,
+            None if em_grade => total.div_ceil(COLUNAS) as f64 * LADO_DO_FAVORITO,
+            None => total as f64 * ALTURA_RESULTADO,
         };
         let mut altura = ALTURA_CAMPO;
-        if linhas > 0 {
-            altura += linhas as f64 * ALTURA_RESULTADO + RODAPE;
+        if conteudo > 0.0 {
+            altura += conteudo + RODAPE;
         }
         let mut aparencia = WindowVisuals::new()
             .backdrop(SystemBackdrop::Acrylic)
@@ -220,6 +232,12 @@ impl Component for BuscaRapida {
                     .margin(Thickness::xy(20.0, 12.0))
                     .into(),
             ],
+            None if em_grade => self
+                .resultados
+                .chunks(COLUNAS)
+                .enumerate()
+                .map(|(i, fileira)| self.fileira(i * COLUNAS, fileira, context))
+                .collect(),
             None => self
                 .resultados
                 .iter()
@@ -231,6 +249,12 @@ impl Component for BuscaRapida {
         Border::new()
             .on_preview_key_down(RoutedCallback::new(move |tecla: KeyEventInfo| {
                 let mensagem = match tecla.key {
+                    // Sem texto, o campo não precisa das setas laterais.
+                    VirtualKey::RIGHT if em_grade => Mensagem::Mover(1),
+                    VirtualKey::LEFT if em_grade => Mensagem::Mover(-1),
+                    VirtualKey::DOWN | VirtualKey::UP if em_grade && total > COLUNAS => {
+                        Mensagem::TrocarFileira
+                    }
                     VirtualKey::DOWN => Mensagem::Mover(1),
                     VirtualKey::UP => Mensagem::Mover(-1),
                     VirtualKey::ESCAPE => Mensagem::Fechar,
@@ -362,7 +386,26 @@ impl BuscaRapida {
         };
     }
 
+    /// Sem texto, a lista são os favoritos.
+    fn sem_texto(&self) -> bool {
+        self.texto.trim().is_empty()
+    }
+
+    fn itens_que_combinam(&self, limite: usize) -> Vec<usize> {
+        let candidatos = self
+            .itens
+            .iter()
+            .zip(&self.chaves)
+            .enumerate()
+            .map(|(i, (item, chave))| (i, item, chave.as_str()));
+        busca::buscar(&self.texto, candidatos, &self.usuario, limite)
+    }
+
     fn combinar(&self, minimo: usize) -> Vec<Resultado> {
+        if self.sem_texto() {
+            let favoritos = self.itens_que_combinam(LIMITE_DE_FAVORITOS);
+            return favoritos.into_iter().map(Resultado::Item).collect();
+        }
         let mut resultados: Vec<_> = conta::calcular(&self.texto)
             .map(Resultado::Conta)
             .into_iter()
@@ -378,13 +421,7 @@ impl BuscaRapida {
         let mut itens = if arquivos::tem_filtro(&self.texto) {
             Vec::new()
         } else {
-            let candidatos = self
-                .itens
-                .iter()
-                .zip(&self.chaves)
-                .enumerate()
-                .map(|(i, (item, chave))| (i, item, chave.as_str()));
-            busca::buscar(&self.texto, candidatos, &self.usuario, LIMITE_DE_ITENS)
+            self.itens_que_combinam(LIMITE_DE_ITENS)
         };
 
         let livres = LIMITE.saturating_sub(resultados.len() + acoes.len());
@@ -401,7 +438,7 @@ impl BuscaRapida {
     fn recado(&self) -> Option<&str> {
         if self.erro.is_some() {
             self.erro.as_deref()
-        } else if self.texto.trim().is_empty()
+        } else if self.sem_texto()
             || !self.resultados.is_empty()
             || comando_ou_web(&self.texto).is_some()
         {
@@ -475,6 +512,89 @@ impl BuscaRapida {
                     _ => erro,
                 });
             }
+        }
+    }
+
+    /// Uma fileira de favoritos; `inicio` é a posição do primeiro.
+    fn fileira(&self, inicio: usize, itens: &[Resultado], context: &ViewContext<Self>) -> View {
+        let favoritos: Vec<View> = itens
+            .iter()
+            .enumerate()
+            .filter_map(|(coluna, resultado)| match resultado {
+                Resultado::Item(indice) => {
+                    let item = &self.itens[*indice];
+                    Some(self.favorito(inicio + coluna, coluna, item, context))
+                }
+                _ => None,
+            })
+            .collect();
+        Grid::new()
+            .columns([GridLength::STAR; COLUNAS])
+            .margin(Thickness::xy(8.0, 0.0))
+            .children(favoritos)
+            .into()
+    }
+
+    fn favorito(
+        &self,
+        posicao: usize,
+        coluna: usize,
+        item: &Item,
+        context: &ViewContext<Self>,
+    ) -> View {
+        let conteudo = StackPanel::new().spacing(8.0).children((
+            Border::new()
+                .width(40.0)
+                .height(40.0)
+                .corner_radius(if item.capa { 4.0 } else { 0.0 })
+                .horizontal_alignment(HorizontalAlignment::Center)
+                .content(miniatura(
+                    item.imagem.as_deref(),
+                    40.0,
+                    Stretch::UniformToFill,
+                )),
+            TextBlock::new()
+                .text(&item.nome)
+                .font_size(12.0)
+                .text_alignment(TextAlignment::Center)
+                .text_wrapping(TextWrapping::Wrap)
+                .text_trimming(TextTrimming::CharacterEllipsis)
+                .max_lines(2),
+        ));
+        let botao = Button::new()
+            .style(ButtonStyle::Subtle)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .horizontal_content_alignment(HorizontalAlignment::Stretch)
+            .vertical_content_alignment(VerticalAlignment::Top)
+            .height(LADO_DO_FAVORITO)
+            .padding(Thickness::new(4.0, 12.0, 4.0, 0.0))
+            .automation_name(&item.nome)
+            .on_click(context.message(Mensagem::Escolher(posicao)))
+            .content(conteudo);
+        let mut camadas: Vec<View> = vec![botao.into()];
+        if posicao == self.selecionado {
+            camadas.push(
+                marca()
+                    .width(16.0)
+                    .height(3.0)
+                    .horizontal_alignment(HorizontalAlignment::Center)
+                    .vertical_alignment(VerticalAlignment::Bottom)
+                    .into(),
+            );
+        }
+        Border::new()
+            .grid_column(coluna as i32)
+            .corner_radius(4.0)
+            .background(self.fundo(posicao))
+            .content(Grid::new().children(camadas))
+            .into()
+    }
+
+    fn fundo(&self, posicao: usize) -> Color {
+        if posicao == self.selecionado {
+            Color::argb(40, 128, 128, 128)
+        } else {
+            Color::transparent()
         }
     }
 
@@ -563,27 +683,36 @@ impl BuscaRapida {
         let mut camadas: Vec<View> = vec![botao.into()];
         if posicao == self.selecionado {
             camadas.push(
-                Border::new()
+                marca()
                     .width(3.0)
                     .height(16.0)
-                    .corner_radius(1.5)
-                    .background(ThemeBrush::Accent)
                     .horizontal_alignment(HorizontalAlignment::Left)
                     .vertical_alignment(VerticalAlignment::Center)
                     .into(),
             );
         }
-        let fundo = if posicao == self.selecionado {
-            Color::argb(40, 128, 128, 128)
-        } else {
-            Color::transparent()
-        };
         Border::new()
             .margin(Thickness::xy(8.0, 0.0))
             .corner_radius(4.0)
-            .background(fundo)
+            .background(self.fundo(posicao))
             .content(Grid::new().children(camadas))
             .into()
+    }
+}
+
+/// O traço que indica o resultado selecionado.
+fn marca() -> Border {
+    Border::new()
+        .corner_radius(1.5)
+        .background(ThemeBrush::Accent)
+}
+
+/// A mesma coluna na outra fileira ou, se ela for mais curta, o último favorito.
+fn outra_fileira(posicao: usize, total: usize) -> usize {
+    if posicao >= COLUNAS {
+        posicao - COLUNAS
+    } else {
+        (posicao + COLUNAS).min(total.saturating_sub(1))
     }
 }
 
@@ -705,7 +834,14 @@ extern "system" fn ao_perder_foco(
 
 #[cfg(test)]
 mod testes {
-    use super::resumir;
+    use super::{outra_fileira, resumir};
+
+    #[test]
+    fn as_setas_trocam_de_fileira() {
+        assert_eq!(outra_fileira(1, 9), 7);
+        assert_eq!(outra_fileira(7, 9), 1);
+        assert_eq!(outra_fileira(5, 8), 7);
+    }
 
     #[test]
     fn resume_pelo_fim_do_caminho() {
